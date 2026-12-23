@@ -1886,26 +1886,13 @@ st.title("超表面结构色设计")
 st.markdown(
     """
     <style>
-      /* ===== 设计令牌:与 competition 展示页同源 =====
-         强调色全部取自本项目正向求解器实际可生成的结构色
-         (TiO2(anatase)/SiO2 单柱,engine.compute_spectrum 只读采样),
-         括号内为该颜色对应的纳米柱几何。 */
       :root {
-        --bg-deep: #0b131f;
-        --bg-surface: #121e2d;
-        --bg-elevated: #1b293b;
-        --border-subtle: #2b3c50;
-        --border-strong: #40566d;
-        --text-primary: #F3F5F5;
-        --text-secondary: #AFB1B2;
-        --text-muted: #9caec0;
-        --accent:        #66ddc6;  /* 琥珀 D=250 H=140 P=300nm */
-        --accent-strong: #FC6B2E;  /* 焰橙 D=300 H=100 P=420nm */
-        --accent-soft:   #F3D259;  /* 金   D=220 H=100 P=300nm */
-        --accent-cool:   #C191F5;  /* 紫   D=80  H=540 P=300nm */
-        --focus-ring:    #66ddc6;
-        --focus-halo:    rgba(253, 167, 101, .26);
-        --scrim:         rgba(12, 8, 18, .78);
+        --bg-deep:#f5f7fb; --bg-surface:#fff; --bg-elevated:#eef2fa;
+        --border-subtle:#dde4ef; --border-strong:#bcc9dd;
+        --text-primary:#172440; --text-secondary:#41516e; --text-muted:#606e86;
+        --accent:#3657da; --accent-strong:#2644b5; --accent-soft:#435cdf;
+        --accent-cool:#6c4cd7; --focus-ring:#4468f0;
+        --focus-halo:rgba(55,88,220,.15); --scrim:rgba(13,22,49,.75);
       }
       .block-container { padding-top: clamp(1rem, 3vw, 2rem) !important; padding-left: clamp(.75rem, 3vw, 3rem) !important; padding-right: clamp(.75rem, 3vw, 3rem) !important; }
       [data-testid="stAppViewContainer"] { overflow-x: hidden; }
@@ -1986,27 +1973,60 @@ st.markdown(
         .mapping-summary { grid-template-columns:1fr; }
       }
 
-      [data-testid="stMainBlockContainer"] {max-width:1320px;padding-top:3.4rem}
-      [data-testid="stSidebar"] {border-right:1px solid #283646}
-      [data-testid="stSidebar"] h2 {font-size:1.08rem;letter-spacing:.06em}
+      [data-testid="stMainBlockContainer"] {max-width:1460px;padding:2.8rem 3.2vw 5rem}
+      [data-testid="stHeader"] {background:transparent;height:2.5rem}
+      [data-testid="stSidebar"] {border-right:1px solid #dae2ee}
+      [data-testid="stSidebarUserContent"] {padding:1.25rem 1.35rem 3rem}
+      [data-testid="stSidebar"] h2 {font-size:16px;font-weight:700;padding:0 0 6px}
       [data-testid="stSidebarContent"] [data-testid="stVerticalBlock"] {gap:.65rem}
-      h1 {font-size:clamp(24px,3vw,34px)!important;letter-spacing:.04em}
-      h1:before {content:"";display:inline-block;vertical-align:middle;width:32px;height:32px;
-         border-radius:50%;margin-right:14px;background:repeating-radial-gradient(circle,#0d1623 0 2px,transparent 3px 4px),conic-gradient(#63e3cf,#619fff,#ba89f9,#ff997c,#63e3cf)}
-      [data-baseweb="tab-list"] {gap:1.8rem!important;border-bottom:1px solid #2c3949}
-      [data-baseweb="tab"] p {font-size:15px;font-weight:600;letter-spacing:.08em}
-      .source-summary {border-radius:12px;padding:14px 18px}
-      .source-summary__context {font-size:13px}
-      .optics {display:grid;grid-template-columns: minmax(230px, .85fr) minmax(300px,1.5fr);gap:18px;margin:12px 0 4px}
-      .optics section {min-width:0;background:#121e2d;border:1px solid #293849;border-radius:18px;overflow:hidden}
-      .optics .sample {height:145px;border-bottom:1px solid #ffffff1f}
-      .optics .readout {padding:18px 22px;line-height:1.8;color:#adbed0;font-size:13px}
-      .optics .readout b {color:#f3f7fd;font:600 26px monospace;display:block;margin-bottom:6px}
-      .optics .chart {padding:20px;display:flex;flex-direction:column;justify-content:space-between}
-      .optics .legend {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
-      .optics .legend span {color:#81e6d5;font:14px monospace}
-      .optics svg {width:100%;height:auto;max-height:260px}
-      @media(max-width:850px){.optics{grid-template-columns:1fr}.optics .sample{height:100px}}
+      [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {font-size:13px;color:#4b5971}
+      [data-testid="stSidebar"] hr {margin:8px 0;border-color:#e2e7f0}
+      [data-testid="stSidebar"] [data-baseweb="select"]>div,
+      [data-testid="stSidebar"] [data-baseweb="input"] {background:#f4f6fb;border:1px solid #e0e6f0;border-radius:8px}
+      [data-testid="stSidebar"] [data-testid="stNumberInput"] button {display:none}
+      [data-testid="stSidebar"] [data-testid="stNumberInput"] input {padding:6px;font-size:13px;text-align:center}
+      [data-testid="stSidebar"] [data-testid="stSliderTickBar"] {display:none}
+      [data-testid="stSidebar"] [data-testid="stThumbValue"] {visibility:hidden}
+      [data-testid="stSidebar"] [data-testid="stSlider"] {min-height:49px}
+      [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {align-items:center;gap:12px}
+      .st-key-load_audited_reference_sample button {color:#304ed4;background:#edf1ff;border:1px solid #d7dfff}
+      h1 {font-size:clamp(24px,2.1vw,32px)!important;font-weight:720!important;letter-spacing:.015em;padding:0!important}
+      h1:before {content:"";display:inline-block;vertical-align:middle;width:34px;height:34px;margin:0 13px 4px 0;
+        background:linear-gradient(130deg,#2438bc,#5b7bff 52%,#35d4cc);
+        clip-path:polygon(50% 0,100% 24%,50% 49%,0 24%,0 38%,50% 63%,100% 38%,100% 51%,50% 76%,0 51%,0 65%,50% 90%,100% 65%,100% 78%,50% 100%,0 78%,0 24%)}
+      [data-baseweb="tab-list"] {gap:26px!important;border-bottom:1px solid #dae1ed}
+      [data-baseweb="tab"] {padding:8px 5px 13px;color:#586782}
+      [data-baseweb="tab"][aria-selected="true"] {color:#3351d2}
+      [data-baseweb="tab"] p {font-size:15px;font-weight:600}
+      .workbench {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,1fr);gap:18px;margin:10px 0 14px}
+      .workbench>div {min-width:0;border-radius:18px;box-shadow:0 3px 9px #182e5806;overflow:hidden}
+      .lab-scene {display:flex;flex-direction:column;justify-content:space-between;padding:20px 24px;color:#f6faff;
+        background:radial-gradient(circle,#a4bcfa21 1px,transparent 1.3px) 0 0/18px 18px,radial-gradient(ellipse at 48% 55%,#2c4381,#131f43 72%,#101b37)}
+      .lab-heading {display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;line-height:1.5}
+      .lab-heading b {font-size:16px;font-weight:650;letter-spacing:.02em}
+      .lab-heading small {color:#63728e;font-size:12px}
+      .lab-scene small {color:#b7c8e9}
+      .lab-scene svg {width:100%;height:clamp(205px,17vw,289px);filter:drop-shadow(0 16px 13px #040b275c)}
+      .dims {display:flex;justify-content:space-evenly;flex-wrap:wrap;gap:8px;padding:14px 0 0;border-top:1px solid #b6cffd36;color:#b5c8ea;font:13px Arial}
+      .dims b {font-size:17px;color:white;padding:0 2px;font-weight:500}
+      .lab-result,.lab-spectrum {background:white;border:1px solid #e0e5ef;padding:20px 24px}
+      .lab-result {display:flex;flex-direction:column}
+      .lab-result small {font-weight:500;color:#394fc2;background:#eff2ff;border-radius:6px;padding:3px 9px}
+      .swatch {flex:1;min-height:100px;border-radius:12px;margin:17px 0 14px;box-shadow:inset 0 0 0 1px #18274712}
+      .color-code {font:600 29px/1.3 Consolas,monospace;letter-spacing:.02em}
+      .rgb-code {font:14px/1.8 Consolas,monospace;color:#626e84}
+      .conditions {display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid #e8ebf2;color:#465776;font-size:13px}
+      .lab-spectrum {grid-column:1/-1;padding-bottom:12px}
+      .lab-spectrum .lab-heading {justify-content:flex-start}
+      .lab-spectrum .lab-heading span {margin-left:auto;color:#50617a;font-size:13px}
+      .lab-spectrum strong {color:#233658;font:600 17px Arial}
+      .curve {overflow-x:auto}
+      .curve svg {display:block;width:100%;min-width:540px;margin:10px auto 0}
+      .mapping-cell:not(.mapping-cell--unavailable) .mapping-cell__value {color:white}
+      .source-summary {border-radius:13px;padding:15px 20px}
+      @media(max-width:1000px){.workbench{grid-template-columns:1fr}.lab-scene svg{height:240px}.swatch{min-height:124px}}
+      @media(max-width:650px){.lab-scene,.lab-result,.lab-spectrum{padding:16px}.lab-scene svg{height:178px}
+        [data-baseweb="tab-list"]{gap:12px!important}.lab-spectrum .lab-heading span{margin-left:0}}
     </style>
     """,
     unsafe_allow_html=True,
@@ -2017,22 +2037,12 @@ if _audited_sample_notice:
 
 # Sidebar controls
 with st.sidebar:
-    st.header('结构与材料')
-    st.button(
-        "加载已审核示例",
-        key="load_audited_reference_sample",
-        use_container_width=True,
-        on_click=_load_audited_reference_sample,
-        help=(
-            "载入一个已存在于 TiO2/SiO2/air RCWA 参考库中的精确整数几何，"
-            "用于现场演示颜色与光谱复核；不会插值、训练或修改数据。"
-        ),
-    )
-    st.caption("TiO2/SiO2/air · TM · 0° · D/H/P=140/281/407 nm")
+    st.header("设计参数")
     _structure_options = ['单柱', '双柱', 'FP 腔（Fabry-Pérot）']
     st.radio(
         '结构类型',
         _structure_options,
+        format_func=lambda value: "FP 腔" if value.startswith("FP") else value,
         key="structure_type_control",
         on_change=sync_enum_from_widget,
         args=(st.session_state, _ENUM_CONTROLS["structure"]),
@@ -2046,7 +2056,9 @@ with st.sidebar:
     _pillar_materials = list(_PILLAR_MATERIAL_OPTIONS)
     _substrate_materials = list(_SUBSTRATE_OPTIONS)
 
+    _geometry_panel = st.container()
     st.divider()
+    st.header("材料与入射")
     if is_fp:
         material = st.session_state._pillar_material_pref
         substrate = st.session_state._substrate_pref
@@ -2091,7 +2103,7 @@ with st.sidebar:
         args=(st.session_state, _ENUM_CONTROLS["polarization"]),
     )
     polarization = st.session_state.polarization
-    col_a1, col_a2 = st.columns([3, 1])
+    col_a1, col_a2 = st.columns([2.2, 1])
     with col_a1:
         st.slider(
             '入射角 (°)', 0.0, 80.0, step=0.1, key="angle_slider",
@@ -2100,7 +2112,7 @@ with st.sidebar:
         )
     with col_a2:
         st.number_input(
-            '精确输入 角度', 0.0, 80.0, step=0.1, key="angle_input",
+            '精确输入 角度', 0.0, 80.0, step=0.1, label_visibility="collapsed", key="angle_input",
             on_change=sync_numeric_from_widget,
             args=(st.session_state, _NUMERIC_CONTROLS["angle"], "angle_input"),
         )
@@ -2121,7 +2133,7 @@ with st.sidebar:
             help='N×N超表面阵列FFT角谱 + NA锥积分，计算探测器实际接收光谱',
         )
     if not is_fp and st.session_state.far_field:
-        col_t1, col_t2 = st.columns([3, 1])
+        col_t1, col_t2 = st.columns([2.2, 1])
         with col_t1:
             st.slider(
                 '观察角度 θ (°)', 0.0, 80.0, step=1.0, key="theta_obs_slider",
@@ -2131,11 +2143,11 @@ with st.sidebar:
             )
         with col_t2:
             st.number_input(
-                '精确 θ', 0.0, 80.0, step=1.0, key="theta_obs_input",
+                '精确 θ', 0.0, 80.0, step=1.0, label_visibility="collapsed", key="theta_obs_input",
                 on_change=sync_numeric_from_widget,
                 args=(st.session_state, _NUMERIC_CONTROLS["theta_obs"], "theta_obs_input"),
             )
-        col_n1, col_n2 = st.columns([3, 1])
+        col_n1, col_n2 = st.columns([2.2, 1])
         with col_n1:
             st.slider(
                 '收集数值孔径 NA', 0.05, 0.95, step=0.01, key="na_slider",
@@ -2145,7 +2157,7 @@ with st.sidebar:
             )
         with col_n2:
             st.number_input(
-                '精确 NA', 0.05, 0.95, step=0.01, key="na_input",
+                '精确 NA', 0.05, 0.95, step=0.01, label_visibility="collapsed", key="na_input",
                 on_change=sync_numeric_from_widget,
                 args=(st.session_state, _NUMERIC_CONTROLS["na"], "na_input"),
             )
@@ -2223,212 +2235,224 @@ with st.sidebar:
             f"本路线未使用 ML：{_ml_inactive_reason}。"
             f"用户 ML 偏好已保留为{_ml_preference_label}，返回适用路线后恢复。"
         )
-    st.divider()
-    st.header('纳米柱尺寸')
-    _single_geometry_invalid = False
-    st.caption('单柱/双柱纳米柱或FP腔 | 双柱模式搜索空间大')
+    with _geometry_panel:
+        st.divider()
+        st.header('腔体尺寸' if is_fp else '纳米柱尺寸')
+        _single_geometry_invalid = False
 
-    if st.session_state.dual_pillar:
-        # 预验证: 在渲染滑块前先修正参数, 确保滑块显示修正后的值
-        try:
-            pre = DualPillarParam(
-                st.session_state.get('d1_val', 120.0),
-                st.session_state.get('h1_val', 250.0),
-                st.session_state.get('d2_val', 200.0),
-                st.session_state.get('h2_val', 350.0),
-                st.session_state.p_val,
-                material, substrate, polarization, angle
-            )
-            if pre._corrected:
-                set_numeric_value(
-                    st.session_state, _NUMERIC_CONTROLS["period"], pre.period_nm)
-                set_numeric_value(
-                    st.session_state, _NUMERIC_CONTROLS["dual_d1"], pre.d1_nm)
-                set_numeric_value(
-                    st.session_state, _NUMERIC_CONTROLS["dual_d2"], pre.d2_nm)
-                st.session_state._dual_correction = pre._correction_msg
-                st.session_state._prev_dual_params = (pre.d1_nm, pre.d2_nm, pre.period_nm)
-        except Exception as e:
-            logging.warning(f"dual param preview: {e}")
 
-        # --- Dual-Pillar Controls ---
-        col_d1, col_d2 = st.columns([3, 1])
-        with col_d1:
-            st.slider(
-                '柱1直径 D1 (nm)', 50.0, 350.0, step=0.1,
-                key="dual_d1_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_d1"], "dual_d1_slider"),
-            )
-        with col_d2:
-            st.number_input(
-                '精确输入 D1', 50.0, 350.0, step=0.1,
-                key="dual_d1_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_d1"], "dual_d1_input"),
+        if st.session_state.dual_pillar:
+            # 预验证: 在渲染滑块前先修正参数, 确保滑块显示修正后的值
+            try:
+                pre = DualPillarParam(
+                    st.session_state.get('d1_val', 120.0),
+                    st.session_state.get('h1_val', 250.0),
+                    st.session_state.get('d2_val', 200.0),
+                    st.session_state.get('h2_val', 350.0),
+                    st.session_state.p_val,
+                    material, substrate, polarization, angle
+                )
+                if pre._corrected:
+                    set_numeric_value(
+                        st.session_state, _NUMERIC_CONTROLS["period"], pre.period_nm)
+                    set_numeric_value(
+                        st.session_state, _NUMERIC_CONTROLS["dual_d1"], pre.d1_nm)
+                    set_numeric_value(
+                        st.session_state, _NUMERIC_CONTROLS["dual_d2"], pre.d2_nm)
+                    st.session_state._dual_correction = pre._correction_msg
+                    st.session_state._prev_dual_params = (pre.d1_nm, pre.d2_nm, pre.period_nm)
+            except Exception as e:
+                logging.warning(f"dual param preview: {e}")
+
+            # --- Dual-Pillar Controls ---
+            col_d1, col_d2 = st.columns([2.2, 1])
+            with col_d1:
+                st.slider(
+                    '柱1直径 D1 (nm)', 50.0, 350.0, step=0.1,
+                    key="dual_d1_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_d1"], "dual_d1_slider"),
+                )
+            with col_d2:
+                st.number_input(
+                    '精确输入 D1', 50.0, 350.0, step=0.1, label_visibility="collapsed",
+                    key="dual_d1_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_d1"], "dual_d1_input"),
+                )
+
+            col_h1, col_h2 = st.columns([2.2, 1])
+            with col_h1:
+                st.slider(
+                    '柱1高度 H1 (nm)', 80.0, 600.0, step=0.1,
+                    key="dual_h1_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_h1"], "dual_h1_slider"),
+                )
+            with col_h2:
+                st.number_input(
+                    '精确输入 H1', 80.0, 600.0, step=0.1, label_visibility="collapsed",
+                    key="dual_h1_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_h1"], "dual_h1_input"),
+                )
+
+            col_d3, col_d4 = st.columns([2.2, 1])
+            with col_d3:
+                st.slider(
+                    '柱2直径 D2 (nm)', 50.0, 350.0, step=0.1,
+                    key="dual_d2_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_d2"], "dual_d2_slider"),
+                )
+            with col_d4:
+                st.number_input(
+                    '精确输入 D2', 50.0, 350.0, step=0.1, label_visibility="collapsed",
+                    key="dual_d2_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_d2"], "dual_d2_input"),
+                )
+
+            col_h3, col_h4 = st.columns([2.2, 1])
+            with col_h3:
+                st.slider(
+                    '柱2高度 H2 (nm)', 80.0, 600.0, step=0.1,
+                    key="dual_h2_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_h2"], "dual_h2_slider"),
+                )
+            with col_h4:
+                st.number_input(
+                    '精确输入 H2', 80.0, 600.0, step=0.1, label_visibility="collapsed",
+                    key="dual_h2_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["dual_h2"], "dual_h2_input"),
+                )
+
+            col_p1, col_p2 = st.columns([2.2, 1])
+            with col_p1:
+                st.slider(
+                    '周期 P (nm)', 200.0, 600.0, step=0.1,
+                    key="dual_p_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["period"], "dual_p_slider"),
+                )
+            with col_p2:
+                st.number_input(
+                    '精确输入 P', 200.0, 600.0, step=0.1, label_visibility="collapsed",
+                    key="dual_p_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["period"], "dual_p_input"),
+                )
+
+            diameter = st.session_state.d1_val  # for backward compat
+            height = st.session_state.h1_val
+            period = st.session_state.p_val
+
+            # Validation
+            d1, d2, pv = st.session_state.d1_val, st.session_state.d2_val, st.session_state.p_val
+            fill1 = np.pi*(d1/2)**2/(pv**2)
+            fill2 = np.pi*(d2/2)**2/(pv**2)
+            if d1 >= pv or d2 >= pv:
+                st.warning('⚠️ D1={:.0f} D2={:.0f} >= P={:.0f}: 超出单元边界'.format(d1, d2, pv))
+            if fill1 + fill2 > 0.85:
+                st.warning('⚠️ 占空比总和 {:.2f} > 0.85: 纳米柱可能重叠'.format(fill1+fill2))
+        elif is_fp:
+            # --- FP Cavity Controls ---
+            st.selectbox(
+                '反射镜类型', list(_FP_MIRROR_OPTIONS),
+                key="fp_mirror_type_control", on_change=sync_enum_from_widget,
+                args=(st.session_state, _ENUM_CONTROLS["fp_mirror"]),
             )
 
-        col_h1, col_h2 = st.columns([3, 1])
-        with col_h1:
-            st.slider(
-                '柱1高度 H1 (nm)', 80.0, 600.0, step=0.1,
-                key="dual_h1_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_h1"], "dual_h1_slider"),
-            )
-        with col_h2:
-            st.number_input(
-                '精确输入 H1', 80.0, 600.0, step=0.1,
-                key="dual_h1_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_h1"], "dual_h1_input"),
-            )
+            if st.session_state.fp_mirror_type.startswith('介质'):
+                col_c1, col_c2 = st.columns([2.2, 1])
+                with col_c1:
+                    st.slider(
+                        'DBR 中心波长 (nm)', 380.0, 780.0, step=5.0,
+                        key="fp_center_slider", on_change=sync_numeric_from_widget,
+                        args=(st.session_state, _NUMERIC_CONTROLS["fp_center"], "fp_center_slider"),
+                    )
+                with col_c2:
+                    st.number_input(
+                        '精确中心波长', 380.0, 780.0, step=5.0, label_visibility="collapsed",
+                        key="fp_center_input", on_change=sync_numeric_from_widget,
+                        args=(st.session_state, _NUMERIC_CONTROLS["fp_center"], "fp_center_input"),
+                    )
 
-        col_d3, col_d4 = st.columns([3, 1])
-        with col_d3:
-            st.slider(
-                '柱2直径 D2 (nm)', 50.0, 350.0, step=0.1,
-                key="dual_d2_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_d2"], "dual_d2_slider"),
-            )
-        with col_d4:
-            st.number_input(
-                '精确输入 D2', 50.0, 350.0, step=0.1,
-                key="dual_d2_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_d2"], "dual_d2_input"),
-            )
+            col_t1, col_t2 = st.columns([2.2, 1])
+            with col_t1:
+                st.slider(
+                    '腔长 T (nm)', 50.0, 600.0, step=1.0,
+                    key="fp_t_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["fp_t"], "fp_t_slider"),
+                )
+            with col_t2:
+                st.number_input(
+                    '精确输入 T', 50.0, 600.0, step=1.0, label_visibility="collapsed",
+                    key="fp_t_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["fp_t"], "fp_t_input"),
+                )
+            diameter = 0; height = st.session_state.fp_t_val; period = 0
+            if st.session_state.fp_mirror_type.startswith('介质'):
+                st.caption('FP腔 (DBR): (TiO2/SiO2)3 / TiO2(T) / (SiO2/TiO2)5 | 高饱和度')
+            else:
+                st.caption('FP腔 (Ag): Ag(30nm) / TiO2(T) / Ag(bulk) | 减色型 | 颜色偏淡')
+        else:
+            # --- Single-Pillar Controls (original) ---
+            col_d1, col_d2 = st.columns([2.2, 1])
+            with col_d1:
+                st.slider(
+                    '直径 D (nm)', 50.0, 350.0, step=0.1,
+                    key="single_d_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["single_d"], "single_d_slider"),
+                )
+            with col_d2:
+                st.number_input(
+                    '精确输入 D', 50.0, 350.0, step=0.1, label_visibility="collapsed",
+                    key="single_d_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["single_d"], "single_d_input"),
+                )
+            diameter = st.session_state.d_val
 
-        col_h3, col_h4 = st.columns([3, 1])
-        with col_h3:
-            st.slider(
-                '柱2高度 H2 (nm)', 80.0, 600.0, step=0.1,
-                key="dual_h2_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_h2"], "dual_h2_slider"),
-            )
-        with col_h4:
-            st.number_input(
-                '精确输入 H2', 80.0, 600.0, step=0.1,
-                key="dual_h2_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["dual_h2"], "dual_h2_input"),
-            )
+            col_h1, col_h2 = st.columns([2.2, 1])
+            with col_h1:
+                st.slider(
+                    '高度 H (nm)', 80.0, 600.0, step=0.1,
+                    key="single_h_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["single_h"], "single_h_slider"),
+                )
+            with col_h2:
+                st.number_input(
+                    '精确输入 H', 80.0, 600.0, step=0.1, label_visibility="collapsed",
+                    key="single_h_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["single_h"], "single_h_input"),
+                )
+            height = st.session_state.h_val
 
-        col_p1, col_p2 = st.columns([3, 1])
-        with col_p1:
-            st.slider(
-                '周期 P (nm)', 200.0, 600.0, step=0.1,
-                key="dual_p_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["period"], "dual_p_slider"),
-            )
-        with col_p2:
-            st.number_input(
-                '精确输入 P', 200.0, 600.0, step=0.1,
-                key="dual_p_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["period"], "dual_p_input"),
-            )
+            col_p1, col_p2 = st.columns([2.2, 1])
+            with col_p1:
+                st.slider(
+                    '周期 P (nm)', 200.0, 600.0, step=0.1,
+                    key="single_p_slider", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["period"], "single_p_slider"),
+                )
+            with col_p2:
+                st.number_input(
+                    '精确输入 P', 200.0, 600.0, step=0.1, label_visibility="collapsed",
+                    key="single_p_input", on_change=sync_numeric_from_widget,
+                    args=(st.session_state, _NUMERIC_CONTROLS["period"], "single_p_input"),
+                )
+            period = st.session_state.p_val
 
-        diameter = st.session_state.d1_val  # for backward compat
-        height = st.session_state.h1_val
-        period = st.session_state.p_val
+            if diameter > period:
+                st.warning('⚠️ D > P：纳米柱会重叠，请调整')
 
-        # Validation
-        d1, d2, pv = st.session_state.d1_val, st.session_state.d2_val, st.session_state.p_val
-        fill1 = np.pi*(d1/2)**2/(pv**2)
-        fill2 = np.pi*(d2/2)**2/(pv**2)
-        if d1 >= pv or d2 >= pv:
-            st.warning('⚠️ D1={:.0f} D2={:.0f} >= P={:.0f}: 超出单元边界'.format(d1, d2, pv))
-        if fill1 + fill2 > 0.85:
-            st.warning('⚠️ 占空比总和 {:.2f} > 0.85: 纳米柱可能重叠'.format(fill1+fill2))
-    elif is_fp:
-        # --- FP Cavity Controls ---
-        st.selectbox(
-            '反射镜类型', list(_FP_MIRROR_OPTIONS),
-            key="fp_mirror_type_control", on_change=sync_enum_from_widget,
-            args=(st.session_state, _ENUM_CONTROLS["fp_mirror"]),
+        _single_geometry_invalid = (
+            not is_fp and not is_dual and float(diameter) > float(period)
         )
 
-        if st.session_state.fp_mirror_type.startswith('介质'):
-            col_c1, col_c2 = st.columns([3, 1])
-            with col_c1:
-                st.slider(
-                    'DBR 中心波长 (nm)', 380.0, 780.0, step=5.0,
-                    key="fp_center_slider", on_change=sync_numeric_from_widget,
-                    args=(st.session_state, _NUMERIC_CONTROLS["fp_center"], "fp_center_slider"),
-                )
-            with col_c2:
-                st.number_input(
-                    '精确中心波长', 380.0, 780.0, step=5.0,
-                    key="fp_center_input", on_change=sync_numeric_from_widget,
-                    args=(st.session_state, _NUMERIC_CONTROLS["fp_center"], "fp_center_input"),
-                )
-
-        col_t1, col_t2 = st.columns([3, 1])
-        with col_t1:
-            st.slider(
-                '腔长 T (nm)', 50.0, 600.0, step=1.0,
-                key="fp_t_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["fp_t"], "fp_t_slider"),
-            )
-        with col_t2:
-            st.number_input(
-                '精确输入 T', 50.0, 600.0, step=1.0,
-                key="fp_t_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["fp_t"], "fp_t_input"),
-            )
-        diameter = 0; height = st.session_state.fp_t_val; period = 0
-        if st.session_state.fp_mirror_type.startswith('介质'):
-            st.caption('FP腔 (DBR): (TiO2/SiO2)3 / TiO2(T) / (SiO2/TiO2)5 | 高饱和度')
-        else:
-            st.caption('FP腔 (Ag): Ag(30nm) / TiO2(T) / Ag(bulk) | 减色型 | 颜色偏淡')
-    else:
-        # --- Single-Pillar Controls (original) ---
-        col_d1, col_d2 = st.columns([3, 1])
-        with col_d1:
-            st.slider(
-                '直径 D (nm)', 50.0, 350.0, step=0.1,
-                key="single_d_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["single_d"], "single_d_slider"),
-            )
-        with col_d2:
-            st.number_input(
-                '精确输入 D', 50.0, 350.0, step=0.1,
-                key="single_d_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["single_d"], "single_d_input"),
-            )
-        diameter = st.session_state.d_val
-
-        col_h1, col_h2 = st.columns([3, 1])
-        with col_h1:
-            st.slider(
-                '高度 H (nm)', 80.0, 600.0, step=0.1,
-                key="single_h_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["single_h"], "single_h_slider"),
-            )
-        with col_h2:
-            st.number_input(
-                '精确输入 H', 80.0, 600.0, step=0.1,
-                key="single_h_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["single_h"], "single_h_input"),
-            )
-        height = st.session_state.h_val
-
-        col_p1, col_p2 = st.columns([3, 1])
-        with col_p1:
-            st.slider(
-                '周期 P (nm)', 200.0, 600.0, step=0.1,
-                key="single_p_slider", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["period"], "single_p_slider"),
-            )
-        with col_p2:
-            st.number_input(
-                '精确输入 P', 200.0, 600.0, step=0.1,
-                key="single_p_input", on_change=sync_numeric_from_widget,
-                args=(st.session_state, _NUMERIC_CONTROLS["period"], "single_p_input"),
-            )
-        period = st.session_state.p_val
-
-        if diameter > period:
-            st.warning('⚠️ D > P：纳米柱会重叠，请调整')
-
-    _single_geometry_invalid = (
-        not is_fp and not is_dual and float(diameter) > float(period)
+    st.button(
+        "加载已审核示例",
+        key="load_audited_reference_sample",
+        use_container_width=True,
+        on_click=_load_audited_reference_sample,
+        help=(
+            "载入一个已存在于 TiO2/SiO2/air RCWA 参考库中的精确整数几何，"
+            "用于现场演示颜色与光谱复核；不会插值、训练或修改数据。"
+        ),
     )
-
+    st.caption("TiO2/SiO2/air · TM · 0° · D/H/P=140/281/407 nm")
     st.divider()
     presets = {
         '紫罗兰': (150, 100), '蓝色': (80, 250), '青色': (140, 200),
@@ -2436,7 +2460,7 @@ with st.sidebar:
     }
     # Quick presets removed: dual-Lorentzian model limits prevent accurate preset colors.
     # Use the inverse design tab for precise color matching.
-    st.caption('精准颜色请用「逆设计」标签页搜索匹配')
+
     # cols = st.columns(4)
     # for i, (name, (d_val, h_val)) in enumerate(presets.items()):
     #     with cols[i % 4]:
@@ -2918,16 +2942,11 @@ with tab1:
         if st.session_state.get('_dual_correction'):
             st.caption(f"参数已修正: {st.session_state._dual_correction}")
 
-    # --- Color swatch card ---
-    if is_fp:
-        mirror_label = st.session_state.get('fp_mirror_type', '介质 DBR (TiO2/SiO2)')
-        param_info = f"腔长 T={st.session_state.fp_t_val:.0f}nm | FP腔: {mirror_label}"
-    elif st.session_state.get('dual_pillar', False):
-        param_info = f"D1={st.session_state.d1_val:.0f}nm H1={st.session_state.h1_val:.0f}nm | D2={st.session_state.d2_val:.0f}nm H2={st.session_state.h2_val:.0f}nm | P={period:.0f}nm"
-    else:
-        param_info = f"D={diameter:.0f}nm  H={height:.0f}nm  P={period:.0f}nm"
     from preview_panel import render_preview
-    render_preview(_forward, hex_color, (r255, g255, b255), param_info, material, substrate, angle, polarization)
+    render_preview(
+        _forward, hex_color, (r255, g255, b255), _geometry, _structure_label,
+        material, substrate, angle, polarization,
+    )
     _render_result_provenance(_forward.provenance)
     _render_reference_recheck(
         structure_type=_structure_type,
@@ -2978,44 +2997,6 @@ with tab1:
             "也不代表本次运行执行了直接 RCWA 验证。"
             "提示：1) 切换到 a-Si/Si3N4 材料；2) 在侧栏顶部将结构类型切换为 FP 腔。"
         )
-
-    # --- Pillar visualization with pure CSS (non-FP only) ---
-    if not is_fp and not is_dual:
-        scale = 160.0 / max(height, 100)
-        pw = max(diameter * scale * 0.45, 20)
-        ph = height * scale * 0.45
-        sh = 45
-        period_w = period * scale * 0.45
-
-        st.markdown(f"""
-        <div style="background:#121e2d;border-radius:16px;padding:24px 24px 16px 24px;">
-          <div style="text-align:center;color:#888;font-size:12px;margin-bottom:16px;
-                      letter-spacing:0.5px;">
-            CROSS-SECTION &nbsp;&middot;&nbsp; {param_info}
-          </div>
-          <div style="display:flex;justify-content:center;align-items:flex-end;
-                      height:230px;position:relative;">
-            <div style="position:absolute;bottom:0;left:50%;transform:translateX(-50%);
-                        width:{period_w*2.2:.0f}px;height:{sh}px;
-                        background:linear-gradient(180deg, #3a3a5c, #252540);
-                        border-radius:4px 4px 0 0;"></div>
-            <div style="position:absolute;bottom:{sh}px;left:50%;transform:translateX(-50%);
-                        width:{period_w*2.2:.0f}px;height:2px;
-                        background:rgba(255,255,255,0.06);"></div>
-            <div style="width:{pw:.0f}px;height:{ph:.0f}px;
-                        background:linear-gradient(180deg, {hex_color}ee, {hex_color}77, {hex_color}cc);
-                        border-radius:6px 6px 3px 3px;
-                        box-shadow:0 6px 24px {hex_color}33, inset 0 1px 0 rgba(255,255,255,0.12);
-                        position:relative;z-index:2;margin-bottom:{sh}px;
-                        transition:all 0.3s ease;"></div>
-            <!-- Height dimension line -->
-            <div style="position:absolute;bottom:{sh}px;left:calc(50% + {pw/2+16:.0f}px);
-                        width:1px;height:{ph:.0f}px;background:rgba(255,255,255,0.15);"></div>
-            <div style="position:absolute;bottom:{sh+ph/2:.0f}px;left:calc(50% + {pw/2+22:.0f}px);
-                        color:#666;font-size:10px;">{height:.0f}</div>
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
 
     # Parameter sensitivity: explicit, session-local snapshot (non-FP only).
     if not is_fp:
