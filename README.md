@@ -5,11 +5,11 @@
 ## 当前入口
 
 - 本机交互台 <http://127.0.0.1:8512/>
-- 公网地址待重新核验。下列 GitHub Release 是历史竞赛版，本分支修订请使用源码启动。
+- 公网地址待重新核验。v6 浅色工作台可从下方离线包启动。
 
 - GitHub 代码仓库：<https://github.com/qiaoanqi/metasurface-web>
 - 系统文档与资源索引：[competition/13_公开资源索引.md](competition/13_公开资源索引.md)
-- 离线包：<https://github.com/qiaoanqi/metasurface-web/releases/download/competition-web-v1.0.0/ai_metasurface_web_bundle_v1.zip>
+- 离线包：<https://github.com/qiaoanqi/metasurface-web/releases/download/competition-web-v6.0.0/ai_metasurface_web_bundle_v6.zip>
 
 新版展示页使用同源 `/app/`，本机预览使用 8512 端口。
 
@@ -105,6 +105,6 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8512
 - 资源索引：[competition/13_公开资源索引.md](competition/13_公开资源索引.md)
 - 本地交付清单：[competition/12_校赛本地交付清单.md](competition/12_校赛本地交付清单.md)
 - ECS 部署说明：[deployment/README.md](deployment/README.md)
-- 离线包：<https://github.com/qiaoanqi/metasurface-web/releases/tag/competition-web-v1.0.0>
+- 离线包：<https://github.com/qiaoanqi/metasurface-web/releases/tag/competition-web-v6.0.0>
 
 公网可访问只表示竞赛展示服务正常，不代表科研控制面或实验验证已经完成。

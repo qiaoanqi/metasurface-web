@@ -2,7 +2,7 @@
 
 这个目录对应“网站发布”，与 `competition/*cloud*.zip` 的 RCWA 批量计算包分开。
 
-当前竞赛发布入口：展示页 `http://47.111.14.70/`，交互页 `http://47.111.14.70/app/`，代码和文档见 `https://github.com/qiaoanqi/metasurface-web`，离线包见 GitHub Release `competition-web-v1.0.0`。二维码绑定交互页；公网 IP 变更后需要重新生成二维码并复测。
+当前离线发布为 [v6 浅色工作台](https://github.com/qiaoanqi/metasurface-web/releases/tag/competition-web-v6.0.0)。公网地址待核验。
 
 部署后：
 
