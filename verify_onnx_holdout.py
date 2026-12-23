@@ -41,7 +41,9 @@ def main():
     ap.add_argument('--limit', type=int, default=0, help='只验前 N 条 (0=全部)')
     args = ap.parse_args()
 
-    ml_module.init_rcwa_ml()
+    from paper2_colorimetry import spectrum_to_labels_d65
+    if not ml_module.init_rcwa_ml():
+        raise RuntimeError("No registered RCWA ONNX models")
     import torch
     obj = torch.load(args.test_file, weights_only=False)
     X = np.asarray(obj['X'], dtype=np.float64)
@@ -55,18 +57,19 @@ def main():
         D, H, P, angle, pol, mat, sub = denorm(X[i])
         if mat is None or sub is None:
             nfail += 1; continue
-        spec = ml_module.predict_spectrum(D, H, P, angle_deg=angle, polarization=pol,
-                                          material=mat, substrate=sub)
-        if spec is None:
-            nfail += 1; continue
-        spec = np.asarray(spec)
-        rgb_pred = spectrum_to_srgb(WL, np.clip(spec, 0, None))
-        rgb_true = spectrum_to_srgb(WL, np.clip(Y[i], 0, None))
-        de = delta_e2000(rgb_to_lab(np.array(rgb_pred)), rgb_to_lab(np.array(rgb_true)))
+        predictor = ml_module.freeze_rcwa_spectrum_predictor(mat, sub, angle)
+        if predictor is None:
+            raise RuntimeError(f"Missing registered surrogate for {mat} / {sub}")
+        spec = predictor(D, H, P, angle, pol)
+        predicted = spectrum_to_labels_d65(spec)["lab"]
+        expected = spectrum_to_labels_d65(Y[i])["lab"]
+        de = delta_e2000(predicted, expected)
         des.append(de)
         by_sub.setdefault(sub, []).append(de)
         by_mat.setdefault(mat, []).append(de)
 
+    if nfail or not des:
+        raise RuntimeError("Incomplete holdout routing")
     des = np.array(des)
     print(f"\n{'='*66}")
     print(f"  ONNX 部署一致性校验: {os.path.basename(args.test_file)}")

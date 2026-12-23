@@ -117,3 +117,9 @@ _evt_paragraph.tex
 # Competition web release artifacts (regenerate from the versioned sources)
 dist/ai_metasurface_web_bundle_v1.zip
 dist/ui-release-manifest.json
+
+competition/tio2_air_reference_records_v1.jsonl
+!data/externals/
+data/externals/*
+!data/externals/aSi_PierceSpicer1972.csv
+desktop.ini

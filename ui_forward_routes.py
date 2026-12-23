@@ -9,7 +9,8 @@ import numpy as np
 import re
 from typing import Any, Callable, Iterable, Mapping
 
-from color_utils import clamp01, spectrum_to_srgb
+from color_utils import clamp01
+from paper2_colorimetry import spectrum_to_labels_d65, WAVELENGTHS_NM
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,13 @@ def normalize_forward_result(
         return ForwardResult(None, None, None, provenance_dict, False, "光谱形状或有限值校验失败")
     refl = np.clip(refl, 0.0, None)
     try:
-        computed_rgb = np.asarray(spectrum_to_srgb(wls, refl), dtype=float).reshape(-1)
+        if not np.array_equal(wls, WAVELENGTHS_NM):
+            if (not np.all(np.diff(wls) > 0) or wls[0] > 380 or wls[-1] < 780):
+                raise ValueError("光谱必须单调覆盖 380–780 nm")
+            samples = np.interp(WAVELENGTHS_NM, wls, refl)
+        else:
+            samples = refl
+        computed_rgb = spectrum_to_labels_d65(samples)["srgb_display"]
     except Exception as exc:
         return ForwardResult(None, None, None, provenance_dict, False, f"光谱颜色转换失败: {exc}")
     if computed_rgb.size != 3 or not np.all(np.isfinite(computed_rgb)):

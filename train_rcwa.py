@@ -50,7 +50,7 @@ _SUB_MAP = {'SiO2': 0, 'SiO2 (fused silica)': 0, 'Si3N4': 1, 'Si3N4 (nitride)': 
              'Al2O3': 2, 'Al2O3 (sapphire)': 2}
 
 # ============================================================
-def load_rcwa_data(pkl_paths, augment=True, quality=0.05):
+def load_rcwa_data(pkl_paths, augment=False, quality=0.05):
     """加载RCWA数据并转换为训练格式，支持多个pkl合并"""
     if isinstance(pkl_paths, str):
         pkl_paths = [p.strip() for p in pkl_paths.split(',')]
@@ -67,32 +67,30 @@ def load_rcwa_data(pkl_paths, augment=True, quality=0.05):
     skipped = 0
     mat_counts = {}
 
-    # Compute per-substrate R+T means for relative filtering
-    if quality > 0:
-        rt_by_sub = {}
-        for s in all_samples:
-            sub = s.get('substrate', 'SiO2')
-            rt_by_sub.setdefault(sub, []).append(s['R_plus_T_mean'])
-        sub_means = {k: sum(v)/len(v) for k, v in rt_by_sub.items()}
-        print(f"  R+T means by substrate: { {k: round(v,4) for k,v in sub_means.items()} }")
-
+    if augment:
+        raise ValueError("Geometry perturbations require independently recomputed spectra")
+    if not 0 < quality < 1:
+        raise ValueError("Expected a positive pointwise tolerance below one")
+    seen = {}
     for s in all_samples:
-        # 质量过滤: lossless 用原相对判据 (|R+T - 衬底均值| > quality 跳过);
-        # lossy (a-Si) 用物理判据: 仅滤能量异常 (R+T<=0 或 >1.05),
-        # 因为强吸收下 R+T 分布宽 (0.1-1.0), 相对均值过滤会错误截断 (A1 审计 2026-08-07)
-        if quality > 0:
-            sub = s.get('substrate', 'SiO2')
-            rt_mean_ref = sub_means.get(sub, 1.0)
-            rt = s['R_plus_T_mean']
-            mat_name0 = s.get('material', 'TiO2')
-            if mat_name0 in ('a-Si', 'a-Si (amorphous)'):
-                if rt <= 0.0 or rt > 1.05:
-                    skipped += 1
-                    continue
-            else:
-                if abs(rt - rt_mean_ref) > quality:
-                    skipped += 1
-                    continue
+        if (s.get("solver_version") != "grcwa-angle-v2" or s.get("background") != "air"
+                or s.get("angle_deg") != 0 or s.get("pol") != "p"
+                or not np.array_equal(s.get("wl_nm"), np.arange(380, 781, 5))):
+            raise ValueError("Unverified or incompatible solver protocol")
+        r = np.asarray(s["R"], dtype=float)
+        t = np.asarray(s["T"], dtype=float)
+        lossy = s["material"] in ("a-Si", "a-Si (amorphous)")
+        if (r.shape != (81,) or t.shape != (81,) or not np.isfinite([r, t]).all()
+                or min(r.min(), t.min()) < 0 or np.any(r + t > 1 + quality)
+                or (not lossy and np.any(r + t < 1 - quality))):
+            skipped += 1
+            continue
+        key = (_MAT_MAP[s["material"]], _SUB_MAP[s["substrate"]], s["D"], s["H"], s["P"])
+        if key in seen:
+            if not np.array_equal(seen[key], r):
+                raise ValueError("Conflicting spectra for the same geometry")
+            continue
+        seen[key] = r
 
         D, H, P = float(s['D']), float(s['H']), float(s['P'])
         R = s['R']
@@ -116,19 +114,10 @@ def load_rcwa_data(pkl_paths, augment=True, quality=0.05):
 
         add_sample(D, H, P, R, mat_code, sub_code)
 
-        # 数据增强: ±2nm 随机抖动 (仅当augment=True)
-        if augment:
-            rng = np.random.default_rng(int(D*1000 + H*100 + P))
-            for _ in range(2):  # 每个样本增强2次 → 数据量×3
-                d2 = np.clip(D + rng.uniform(-2, 2), 80, 350)
-                h2 = np.clip(H + rng.uniform(-2, 2), 100, 600)
-                p2 = np.clip(P + rng.uniform(-2, 2), max(200, d2+20), 500)
-                add_sample(d2, h2, p2, R, mat_code, sub_code)
-
     print(f"有效样本: {len(X_list)}, 跳过(质量差): {skipped}")
     print(f"材料/衬底分布: {mat_counts}")
-    if augment:
-        print(f"含数据增强: 原始{len(all_samples)-skipped} × 3 = {len(X_list)}")
+    if not X_list:
+        raise ValueError("No eligible spectra")
 
     X = torch.tensor(X_list, dtype=torch.float32)
     Y = torch.tensor(Y_list, dtype=torch.float32)
@@ -194,28 +183,15 @@ def train(model, train_loader, val_X, val_Y, epochs, lr, device, name='forward_m
 # ============================================================
 def evaluate_color_accuracy(model, val_X, val_Y, device):
     """评估ML模型的颜色预测精度"""
-    from color_utils import spectrum_to_xyz, xyz_to_srgb, delta_e2000_scalar, rgb_to_lab_scalar
+    from color_utils import delta_e2000
+    from paper2_colorimetry import spectrum_to_labels_d65
 
     model.eval()
     with torch.no_grad():
         pred = model(val_X.to(device)).cpu().numpy()
-
-    target = val_Y.numpy()
-    de_list = []
-    WLS = np.linspace(380, 780, 81)
-
-    for i in range(len(pred)):
-        pred_xyz = spectrum_to_xyz(WLS, pred[i])
-        pred_rgb = xyz_to_srgb(pred_xyz)
-        targ_xyz = spectrum_to_xyz(WLS, target[i])
-        targ_rgb = xyz_to_srgb(targ_xyz)
-
-        pred_lab = rgb_to_lab_scalar(pred_rgb.tolist())
-        targ_lab = rgb_to_lab_scalar(targ_rgb.tolist())
-        de = delta_e2000_scalar(targ_lab, pred_lab)
-        de_list.append(de)
-
-    de_arr = np.array(de_list)
+    predicted = spectrum_to_labels_d65(pred)["lab"]
+    expected = spectrum_to_labels_d65(val_Y.numpy())["lab"]
+    de_arr = np.asarray([delta_e2000(a, b) for a, b in zip(predicted, expected)])
     print(f"\n=== 颜色精度评估 (N={len(de_arr)}) ===")
     print(f"  ΔE2000 平均:  {np.mean(de_arr):.3f}")
     print(f"  ΔE2000 中位数: {np.median(de_arr):.3f}")
@@ -252,7 +228,7 @@ def main():
     parser.add_argument('--lr', type=float, default=5e-4)
     parser.add_argument('--batch-size', type=int, default=128)
     parser.add_argument('--val-ratio', type=float, default=0.15)
-    parser.add_argument('--quality', type=float, default=0.05, help='R+T quality threshold (relative to substrate mean)')
+    parser.add_argument('--quality', type=float, default=0.05, help='R+T quality threshold (pointwise energy tolerance)')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--test-split', type=float, default=0.0,
                         help='Hold-out test set ratio (0=no test set, 0.2=80/20 split)')
@@ -284,15 +260,18 @@ def main():
         if _os.path.exists(test_file):
             print(f"Loading frozen test set: {test_file}")
             test_data = torch.load(test_file, weights_only=False)
-            test_X, test_Y = test_data['X'], test_data['Y']
-            # Use stored indices to exclude test samples (fast O(1) lookup)
-            if 'indices' in test_data:
-                test_indices = test_data['indices']
-                train_indices = np.setdiff1d(np.arange(len(X)), test_indices)
-                X, Y = X[train_indices], Y[train_indices]
-                print(f"  Removed {len(test_indices)} test samples from training (frozen split, index-based)")
-            else:
-                print(f"  WARNING: test file missing indices, using full data")
+            test_X, test_Y = test_data["X"], test_data["Y"]
+            if "indices" not in test_data:
+                raise ValueError("Frozen split missing original indices")
+            test_indices = np.asarray(test_data["indices"])
+            if (test_indices.ndim != 1 or test_indices.dtype.kind not in "iu"
+                    or not len(test_indices) or len(set(test_indices)) != len(test_indices)
+                    or np.any(test_indices < 0) or np.any(test_indices >= len(X))
+                    or not torch.equal(X[test_indices], test_X)
+                    or not torch.equal(Y[test_indices], test_Y)):
+                raise ValueError("Frozen split does not match the current dataset")
+            train_indices = np.setdiff1d(np.arange(len(X)), test_indices)
+            X, Y = X[train_indices], Y[train_indices]
         else:
             # First run: create stratified split
             rng = np.random.RandomState(args.split_seed)

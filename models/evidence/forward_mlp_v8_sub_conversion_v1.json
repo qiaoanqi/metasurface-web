@@ -1,0 +1,55 @@
+{
+  "artifacts": {
+    "audit_script": {
+      "path": "scripts/audit_forward_mlp_v8_sub_conversion.py",
+      "sha256": "ac1302131ea10919175b3131a981dd544a957f14e4da03890a9de1c6494b1cfd"
+    },
+    "onnx_external_data": {
+      "path": "models/forward_mlp_v8_sub.onnx.data",
+      "sha256": "f9572fe9d39d0db6fabda60a0e8bb5eef808972b2786bbac08610ca1ee0e39a4"
+    },
+    "onnx_graph": {
+      "path": "models/forward_mlp_v8_sub.onnx",
+      "sha256": "ddf41cfe8cbdbab2dbb669ab6c39c10fffe7b8fab3126cdc13bee6a6a6a9aede"
+    },
+    "source_pt": {
+      "path": "models/forward_mlp_v8_sub.pt",
+      "sha256": "01fb06258dd941a01f8adac71101b998376821ce8600d1a0745d21e7dfa5fd47"
+    }
+  },
+  "conversion_commit": "64b94de",
+  "inference": {
+    "device": "cpu",
+    "onnx_output_shape": [
+      2048,
+      81
+    ],
+    "onnx_provider": "CPUExecutionProvider",
+    "output_dtype": "float32",
+    "pt_output_shape": [
+      2048,
+      81
+    ]
+  },
+  "metric": {
+    "name": "max_abs",
+    "tolerance": 1e-06,
+    "value": 3.129243850708008e-07
+  },
+  "passed": true,
+  "protocol_id": "forward_mlp_v8_sub_pt_to_onnx_conversion_v1",
+  "protocol_path": "protocols/forward_mlp_v8_sub_conversion_v1.json",
+  "protocol_sha256": "c7c4e5ff47731dfaa3020a52a3159a9bc6467b3c6b2bf9dd149d7acbae01ce40",
+  "sampling": {
+    "dtype": "float32",
+    "input_sha256": "ee11ce200dd8f81b18fa7897652e35646571be3c29eeee8e9db804fa5e45af58",
+    "input_shape": [
+      2048,
+      7
+    ],
+    "sample_count": 2048,
+    "seed": 20260824
+  },
+  "schema_version": 1,
+  "training_commit": "2e8c170"
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "competition-tio2-air-day-audit-v1",
+  "records_path": "competition\\tio2_air_reference_records_v1.jsonl",
+  "records_sha256": "01BD65E80DF2A3C55BD92316CCD7882CD050969057278DB885BD0EAE83BB8403",
+  "records": 21088,
+  "unique_geometries": 21083,
+  "duplicate_geometry_keys": 5,
+  "max_duplicate_count": 2,
+  "batch_count": 659,
+  "materials": [
+    "TiO2"
+  ],
+  "substrates": [
+    "SiO2"
+  ],
+  "backgrounds": [
+    "air"
+  ],
+  "polarizations": [
+    "p"
+  ],
+  "max_pointwise_rt_error": 1.7889711534380126e-07,
+  "checks": {
+    "json": true,
+    "fields": true,
+    "shape_81": true,
+    "finite": true,
+    "conservation": true,
+    "geometry": true
+  },
+  "bad_counts": {
+    "bad_json": 0,
+    "bad_fields": 0,
+    "bad_shape": 0,
+    "bad_finite": 0,
+    "bad_rt": 0,
+    "bad_geometry": 0
+  },
+  "source_summary": null,
+  "interpretation": "Valid competition reference batch after structural and conservation checks; nG=151 remains a reference-resolution setting, not a convergence or model-accuracy claim."
+}

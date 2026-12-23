@@ -112,8 +112,8 @@ def n_SiO2(wl_nm):
 def _rcwa_single_wl(args):
     D_um, H_um, P_um, W_um, wl_um, n_pillar_val, n_sub_val, nG_req, Nxy, angle_deg, pol, bg_eps = args
     freq = 1.0 / wl_um
-    kx = np.sin(np.deg2rad(angle_deg)) / wl_um
-    blk = obj(nG_req, [P_um, 0], [0, P_um], freq, kx, 0, verbose=0)
+    theta = np.deg2rad(angle_deg)
+    blk = obj(nG_req, [P_um, 0], [0, P_um], freq, theta, 0, verbose=0)
     blk.Add_LayerUniform(0, 1.0)
     blk.Add_LayerGrid(H_um, Nxy, Nxy)
     blk.Add_LayerUniform(0, n_sub_val**2)
@@ -165,6 +165,12 @@ def rcwa_spectrum(D_nm, H_nm, P_nm, wl_nm_list, nG_req=101, Nxy=256, n_jobs=1,
     nanopillars on substrate in air, paper 2 standard) or 'substrate' (legacy paper 1
     convention, frozen historical data only).
     """
+    if background not in ("air", "substrate") or pol not in ("p", "s"):
+        raise ValueError("Unknown background or polarization")
+    if not np.isfinite(angle_deg) or abs(angle_deg) >= 90:
+        raise ValueError("Incidence angle must be inside (-90, 90) degrees")
+    if material not in CAUCHY and material not in LOSSY_MATERIALS or substrate not in CAUCHY:
+        raise ValueError("Unregistered material or substrate")
     D_um, H_um, P_um = D_nm/1000, H_nm/1000, P_nm/1000
     W_um = None if W_nm is None else W_nm/1000
     n_pillar = n_complex(wl_nm_list, material)
@@ -173,9 +179,18 @@ def rcwa_spectrum(D_nm, H_nm, P_nm, wl_nm_list, nG_req=101, Nxy=256, n_jobs=1,
     args_list = [(D_um, H_um, P_um, W_um, wl_nm_list[i]/1000, n_pillar[i], n_sub[i],
                   nG_req, Nxy, angle_deg, pol, bg_eps_list[i])
                  for i in range(len(wl_nm_list))]
-    results = [_rcwa_single_wl(a) for a in args_list]
+    results = []
+    for args in args_list:
+        try:
+            results.append(_rcwa_single_wl(args))
+        except np.linalg.LinAlgError as exc:
+            raise np.linalg.LinAlgError(
+                f"RCWA singular at P={P_nm} nm, wavelength={args[4]*1000:g} nm, nG={nG_req}"
+            ) from exc
     R = np.array([r[0] for r in results])
     T_val = np.array([r[1] for r in results])
+    if not np.isfinite([R, T_val]).all():
+        raise RuntimeError("Non-finite RCWA result")
     return R, T_val
 
 # === Parameter sampling ===
@@ -248,13 +263,15 @@ def generate_params_elliptical(n_samples, seed, r_max=3.0):
 def _process_sample(task):
     """Compute RCWA spectrum for one (D,H,P) and return result dict or None."""
     D, H, P, wls, nG, material, substrate, angle_deg = task
+    reason = "No spectrum returned"
     for retry_nG in [nG, nG + 50, nG + 100]:
         try:
             R, T_val = rcwa_spectrum(D, H, P, wls, retry_nG,
                                      material=material, substrate=substrate, angle_deg=angle_deg)
             if R is not None:
-                xyz = spectrum_to_xyz(wls, R)
-                rgb = xyz_to_srgb(xyz)
+                from paper2_colorimetry import spectrum_to_labels_d65
+                labels = spectrum_to_labels_d65(R, wls)
+                xyz, rgb = labels["xyz"], labels["srgb_display"]
                 r_plus_t = float(np.mean(R + T_val))
                 return {
                     'D': D, 'H': H, 'P': P,
@@ -262,10 +279,12 @@ def _process_sample(task):
                     'wl_nm': wls.copy(), 'R': R, 'T': T_val,
                     'xyz': xyz, 'rgb': rgb, 'R_plus_T_mean': r_plus_t,
                     'success': True, 'retry_nG': retry_nG,
+                    'background': 'air', 'pol': 'p', 'Nxy': 256, 'nG_requested': nG,
+                    'solver_version': 'grcwa-angle-v2', 'colorimetry': 'D65',
                 }
-        except Exception:
-            continue
-    return {'D': D, 'H': H, 'P': P, 'success': False}
+        except (np.linalg.LinAlgError, RuntimeError) as exc:
+            reason = str(exc)
+    return {'D': D, 'H': H, 'P': P, 'success': False, 'reason': reason}
 
 def main():
     parser = argparse.ArgumentParser(description='RCWA batch spectrum generator v4')
@@ -289,11 +308,18 @@ def main():
     params = generate_params(args.samples, args.seed)
 
     # Resume: load existing results and skip already-computed (D,H,P)
+    results = []
+    if os.path.exists(args.output) and not args.resume:
+        parser.error("Choose a new output file for a new run")
     existing_params = set()
     if args.resume and os.path.exists(args.output):
         with open(args.output, 'rb') as f:
             old_data = __import__('pickle').load(f)
-        results = old_data  # start from existing results
+        expected = (args.material, args.substrate, args.angle, args.nG, "air", "p", "grcwa-angle-v2")
+        keys = ("material", "substrate", "angle_deg", "nG_requested", "background", "pol", "solver_version")
+        if any(tuple(r.get(k) for k in keys) != expected for r in old_data):
+            parser.error("Resume requires matching solver, material, geometry protocol and illumination")
+        results = old_data
         n_ok = len([r for r in old_data if r.get('success')])
         n_fail = len(old_data) - n_ok
         for r in old_data:
@@ -315,7 +341,6 @@ def main():
     print(f'Est. time: {est:.0f}s ({est/60:.1f}min)')
     print('='*60)
 
-    results = []
     t_total = time.time()
     n_total = len(params)
     n_done = 0
@@ -347,7 +372,7 @@ def main():
                       f'(nG={result.get("retry_nG",args.nG)})')
             else:
                 n_fail += 1
-                print(f'[{n_done}/{n_total}] D={result["D"]:3d} H={result["H"]:3d} P={result["P"]:3d} FAIL')
+                print(f'[{n_done}/{n_total}] D={result["D"]:3d} H={result["H"]:3d} P={result["P"]:3d} FAIL {result.get("reason", "timeout")}')
 
             if n_done % 50 == 0:
                 dt = time.time() - t_total

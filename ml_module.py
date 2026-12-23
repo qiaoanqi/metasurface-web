@@ -17,7 +17,7 @@ def _ensure_model_file(rel_path):
             repo_id=_MODEL_REPO, filename=rel_path,
             cache_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), '.hf_cache'),
             local_dir=os.path.dirname(os.path.abspath(__file__)),
-            timeout=5)
+            etag_timeout=5)
         return downloaded
     except Exception:
         return local
@@ -630,13 +630,13 @@ def smart_grid_search(target_rgb, material="TiO2 (anatase)", substrate="SiO2 (fu
                       angle_deg=0.0, polarization="TE", coarse_n=12, top_k=5,
                       fine_steps=5, fine_range=6.0, max_results=3):
     """
-    Two-stage smart grid search using RCWA/ML ensemble with PyTorch batch inference.
+    Two-stage smart grid search using registered ONNX ensemble with D65 colorimetry.
     Stage 1: Coarse grid (coarse_n^3 points) -> top-K
     Stage 2: Fine grid around each candidate -> best result
     Returns: list of (None, MetaSurfaceParam, rgb, de76, de2000)
     """
     import numpy as np
-    from color_utils import rgb_to_lab, delta_e2000, spectrum_to_srgb
+    from color_utils import rgb_to_lab, delta_e2000
     from engine import MetaSurfaceParam
 
     if not _should_use_rcwa(material, substrate, angle_deg):
@@ -652,65 +652,29 @@ def smart_grid_search(target_rgb, material="TiO2 (anatase)", substrate="SiO2 (fu
     H_range = (80.0, 600.0)
     P_range = (200.0, 600.0)
 
-    WL = np.linspace(380, 780, 81)
 
-    # ---- Load PyTorch models for batch inference ----
-    import torch
-    from torch_model import _RCWA_ResMLP
-    import os as _os
-    base = _os.path.dirname(_os.path.abspath(__file__))
-    models_dir = _os.path.join(base, "models")
-
-    # Find .pt files for this material+substrate
-    key = (material, substrate)
-    if key in _RCWA_SUBSTRATE_MODELS:
-        onnx_patterns = _RCWA_SUBSTRATE_MODELS[key]
-    elif material in _RCWA_MODELS:
-        onnx_patterns = _RCWA_MODELS[material]
-    else:
-        return None
-
-    # Convert .onnx glob patterns to .pt
-    pt_patterns = [p.replace('.onnx', '.pt') for p in onnx_patterns]
-
-    pt_models = []
-    import glob as _glob
-    for pat in pt_patterns:
-        full = _os.path.join(models_dir, pat)
-        matches = sorted(_glob.glob(full))
-        for m in matches:
-            state = torch.load(m, map_location='cpu', weights_only=False)
-            # Infer model dimensions from state_dict
-            head_weight = state.get('head.weight')
-            if head_weight is not None:
-                hidden = head_weight.shape[1]
-            else:
-                hidden = 256
-            # Count ResBlocks
-            n_blocks = 0
-            while f'blocks.{n_blocks}.net.0.weight' in state:
-                n_blocks += 1
-            if n_blocks == 0:
-                n_blocks = 4
-            model = _RCWA_ResMLP(in_dim=7, hidden=hidden, out_dim=81, n_blocks=n_blocks)
-            model.load_state_dict(state)
-            model.eval()
-            pt_models.append(model)
-
-    if not pt_models:
+    from paper2_colorimetry import spectrum_to_labels_d65
+    sessions = tuple(_get_rcwa_sessions(material, substrate))
+    if not sessions:
         return None
 
     def _batch_predict(x_batch):
-        """x_batch: (N, 7) numpy -> averaged spectrum (N, 81)"""
-        x_t = torch.from_numpy(x_batch).float()
-        with torch.no_grad():
-            specs = [m(x_t).numpy() for m in pt_models]
-        return np.mean(specs, axis=0)
+        predictions = []
+        for session in sessions:
+            model_input = session.get_inputs()[0]
+            if model_input.shape[0] == 1:
+                spectra = np.vstack([_run_onnx(session, row[None, :]) for row in x_batch])
+            else:
+                spectra = session.run(None, {model_input.name: x_batch})[0]
+            if spectra.shape != (len(x_batch), 81) or not np.isfinite(spectra).all():
+                raise ValueError("Invalid RCWA surrogate spectrum batch")
+            predictions.append(spectra)
+        return spectrum_to_labels_d65(np.mean(predictions, axis=0))
 
     # === Stage 1: Coarse grid ===
-    D_vals = np.linspace(D_range[0], D_range[1], coarse_n)
-    H_vals = np.linspace(H_range[0], H_range[1], coarse_n)
-    P_vals = np.linspace(P_range[0], P_range[1], coarse_n)
+    D_vals = np.round(np.linspace(*D_range, coarse_n), 1)
+    H_vals = np.round(np.linspace(*H_range, coarse_n), 1)
+    P_vals = np.round(np.linspace(*P_range, coarse_n), 1)
 
     batch_inputs = []
     batch_params = []
@@ -729,25 +693,18 @@ def smart_grid_search(target_rgb, material="TiO2 (anatase)", substrate="SiO2 (fu
         return None
 
     x_batch = np.array(batch_inputs, dtype=np.float32)
-    all_specs = _batch_predict(x_batch)
-    all_rgbs = np.array([spectrum_to_srgb(WL, np.clip(s, 0, None)) for s in all_specs])
+    labels = _batch_predict(x_batch)
+    all_rgbs = labels["srgb_display"]
+    de2000s = [float(delta_e2000(lab, target_lab)) for lab in labels["lab"]]
 
-    de2000s = []
-    for rgb in all_rgbs:
-        try:
-            de = delta_e2000(rgb_to_lab(rgb), target_lab)
-        except Exception:
-            de = 99.0
-        de2000s.append(de)
-
-    ranked = sorted(zip(de2000s, batch_params, all_rgbs), key=lambda x: x[0])
+    ranked = sorted(zip(de2000s, batch_params, all_rgbs, labels["lab"]), key=lambda x: x[0])
     top_candidates = ranked[:top_k]
 
     # === Stage 2: Fine grid ===
     fine_offsets = np.linspace(-fine_range, fine_range, fine_steps)
     fine_inputs = []
     fine_params = []
-    for _, (D0, H0, P0), _ in top_candidates:
+    for _, (D0, H0, P0), _, _ in top_candidates:
         for dD in fine_offsets:
             for dH in fine_offsets:
                 for dP in fine_offsets:
@@ -764,20 +721,14 @@ def smart_grid_search(target_rgb, material="TiO2 (anatase)", substrate="SiO2 (fu
 
     if fine_inputs:
         x_fine = np.array(fine_inputs, dtype=np.float32)
-        fine_specs = _batch_predict(x_fine)
-        fine_rgbs = np.array([spectrum_to_srgb(WL, np.clip(s, 0, None)) for s in fine_specs])
-
-        for (D, H, P), rgb in zip(fine_params, fine_rgbs):
-            try:
-                de = delta_e2000(rgb_to_lab(rgb), target_lab)
-            except Exception:
-                de = 99.0
-            ranked.append((de, (D, H, P), rgb))
+        labels = _batch_predict(x_fine)
+        for geometry, rgb, lab in zip(fine_params, labels["srgb_display"], labels["lab"]):
+            ranked.append((float(delta_e2000(lab, target_lab)), geometry, rgb, lab))
 
     ranked.sort(key=lambda x: x[0])
     result = []
     accepted_params = []  # store (D,H,P) of accepted candidates
-    for de, (D, H, P), rgb in ranked:
+    for de, (D, H, P), rgb, lab in ranked:
         # Enforce minimum parameter distance between candidates (diverse Top-K)
         too_close = False
         for (aD, aH, aP) in accepted_params:
@@ -789,7 +740,7 @@ def smart_grid_search(target_rgb, material="TiO2 (anatase)", substrate="SiO2 (fu
         accepted_params.append((D, H, P))
         bp = MetaSurfaceParam(diameter_nm=round(D, 1), height_nm=round(H, 1), period_nm=round(P, 1),
                               material=material, substrate=substrate)
-        de76 = float(np.sqrt(np.sum((np.array(rgb) - target)**2)) * 30)
+        de76 = float(np.linalg.norm(lab - target_lab))
         result.append((None, bp, list(rgb), de76, de))
         if len(result) >= max_results:
             break

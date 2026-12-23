@@ -85,6 +85,7 @@ from color_utils import (
     xyz_to_lab, rgb_to_lab, rgb_to_hex, rgb_255,
     delta_e76, delta_e2000,
 )
+from paper2_colorimetry import spectrum_to_xyz_d65, xyz_to_lab_d65
 from competition.reference_library import (
     ReferenceLibraryError,
     load_reference_library,
@@ -1227,7 +1228,7 @@ def _render_result_provenance(provenance):
              style="border-left-color:{color}">
           <div class="source-summary__head">
             <strong>结果来源</strong>
-            <span style="background:{color};color:#0C0812;border-radius:999px;padding:3px 9px;
+            <span style="background:{color};color:#0b131f;border-radius:999px;padding:3px 9px;
                          font-size:12px;font-weight:600">{esc(route_label)}</span>
             <span class="source-summary__status">{esc(result_status)}</span>
           </div>
@@ -1389,13 +1390,18 @@ def _render_reference_recheck_details(
         if np.array_equal(current_wavelengths, reference_wavelengths):
             compared_reflectance = current_reflectance
         else:
+            if (not np.all(np.diff(current_wavelengths) > 0)
+                    or current_wavelengths[0] > reference_wavelengths[0]
+                    or current_wavelengths[-1] < reference_wavelengths[-1]):
+                raise ValueError("当前光谱未完整覆盖参考波段")
             compared_reflectance = np.interp(
                 reference_wavelengths, current_wavelengths, current_reflectance)
         difference = compared_reflectance - match.reflectance
         max_abs_difference = float(np.max(np.abs(difference)))
         rmse = float(np.sqrt(np.mean(np.square(difference))))
-        current_rgb = np.asarray(forward.rgb, dtype=float)
-        delta_e = float(delta_e2000(rgb_to_lab(current_rgb), match.lab_d65))
+        current_lab = xyz_to_lab_d65(spectrum_to_xyz_d65(compared_reflectance, reference_wavelengths))
+        delta_e = float(delta_e2000(current_lab, match.lab_d65))
+        st.caption("色差按两条光谱的 D65 加权 XYZ 直接计算，显示色经过 sRGB 裁剪。")
         metric_cols = st.columns(3)
         metric_cols[0].metric("逐波长最大 |ΔR|", f"{max_abs_difference:.4f}")
         metric_cols[1].metric("光谱 RMSE", f"{rmse:.4f}")
@@ -1441,6 +1447,8 @@ def _render_reference_recheck_details(
                 "comparison": {
                     "max_abs_reflectance_difference": max_abs_difference,
                     "reflectance_rmse": rmse,
+                    "colorimetry": "D65 / CIE 1931 2° / unclipped Lab",
+                    "current_lab_d65": current_lab.tolist(),
                     "delta_e2000": delta_e,
                 },
             },
@@ -1505,23 +1513,25 @@ def _inverse_candidate_contract(method, material, substrate, polarization, angle
 
 
 def _smart_grid_has_local_weights(material, substrate):
-    """Return whether smart-grid's required RCWA PyTorch weights exist locally."""
-    key = (material, substrate)
-    patterns = getattr(ml_module, "_RCWA_SUBSTRATE_MODELS", {}).get(key)
-    if patterns is None:
-        patterns = getattr(ml_module, "_RCWA_MODELS", {}).get(material, [])
-    model_dir = os.path.join(os.path.dirname(__file__), "models")
-    return any(
-        glob.glob(os.path.join(model_dir, pattern.replace(".onnx", ".pt")))
-        for pattern in patterns
-    )
+    return bool(_registered_rcwa_model_paths(material, substrate))
+
+
+def _bound_grid_search(target, *, material, substrate, **options):
+    if not _smart_grid_has_matching_rcwa_session(material, substrate):
+        return None
+    with _bound_runtime_context("single", "rcwa_surrogate", material, substrate):
+        return ml_module.smart_grid_search(target, material=material, substrate=substrate, **options)
 
 
 def _smart_grid_has_matching_rcwa_session(material, substrate):
     """Require the strong process resource registered for this exact pair."""
     context_key, selection_kind, paths = _rcwa_resource_context(
         material, substrate)
-    if selection_kind != "exact_pair" or _rcwa_runtime_binding is None:
+    # Only expose the historical material-level ensemble for the competition pair.
+    demo_pair = (material, substrate) == ("TiO2 (anatase)", "SiO2 (fused silica)")
+    if selection_kind != "exact_pair" and not (selection_kind == "material_fallback" and demo_pair):
+        return False
+    if _rcwa_runtime_binding is None:
         return False
     current = _rcwa_model_disk_identity(material, substrate)
     return not _runtime_binding_issue(
@@ -1872,7 +1882,7 @@ def _render_inverse_candidate_card(rank, hex_value, rgb_value, de2000, params_te
 
 
 st.title("超表面结构色设计")
-st.caption("输入目标颜色，搜索结构，查看光谱并导出结果。")
+
 st.markdown(
     """
     <style>
@@ -1881,19 +1891,19 @@ st.markdown(
          (TiO2(anatase)/SiO2 单柱,engine.compute_spectrum 只读采样),
          括号内为该颜色对应的纳米柱几何。 */
       :root {
-        --bg-deep: #0C0812;
-        --bg-surface: #18121E;
-        --bg-elevated: #251F2B;
-        --border-subtle: #342D3C;
-        --border-strong: #51495C;
+        --bg-deep: #0b131f;
+        --bg-surface: #121e2d;
+        --bg-elevated: #1b293b;
+        --border-subtle: #2b3c50;
+        --border-strong: #40566d;
         --text-primary: #F3F5F5;
         --text-secondary: #AFB1B2;
-        --text-muted: #888B8C;
-        --accent:        #FDA765;  /* 琥珀 D=250 H=140 P=300nm */
+        --text-muted: #9caec0;
+        --accent:        #66ddc6;  /* 琥珀 D=250 H=140 P=300nm */
         --accent-strong: #FC6B2E;  /* 焰橙 D=300 H=100 P=420nm */
         --accent-soft:   #F3D259;  /* 金   D=220 H=100 P=300nm */
         --accent-cool:   #C191F5;  /* 紫   D=80  H=540 P=300nm */
-        --focus-ring:    #FDA765;
+        --focus-ring:    #66ddc6;
         --focus-halo:    rgba(253, 167, 101, .26);
         --scrim:         rgba(12, 8, 18, .78);
       }
@@ -1975,24 +1985,29 @@ st.markdown(
         .inverse-target-card__swatch { width:72px; height:72px; flex-basis:72px; }
         .mapping-summary { grid-template-columns:1fr; }
       }
+
+      [data-testid="stMainBlockContainer"] {max-width:1320px;padding-top:3.4rem}
+      [data-testid="stSidebar"] {border-right:1px solid #283646}
+      [data-testid="stSidebar"] h2 {font-size:1.08rem;letter-spacing:.06em}
+      [data-testid="stSidebarContent"] [data-testid="stVerticalBlock"] {gap:.65rem}
+      h1 {font-size:clamp(24px,3vw,34px)!important;letter-spacing:.04em}
+      h1:before {content:"";display:inline-block;vertical-align:middle;width:32px;height:32px;
+         border-radius:50%;margin-right:14px;background:repeating-radial-gradient(circle,#0d1623 0 2px,transparent 3px 4px),conic-gradient(#63e3cf,#619fff,#ba89f9,#ff997c,#63e3cf)}
+      [data-baseweb="tab-list"] {gap:1.8rem!important;border-bottom:1px solid #2c3949}
+      [data-baseweb="tab"] p {font-size:15px;font-weight:600;letter-spacing:.08em}
+      .source-summary {border-radius:12px;padding:14px 18px}
+      .source-summary__context {font-size:13px}
+      .optics {display:grid;grid-template-columns: minmax(230px, .85fr) minmax(300px,1.5fr);gap:18px;margin:12px 0 4px}
+      .optics section {min-width:0;background:#121e2d;border:1px solid #293849;border-radius:18px;overflow:hidden}
+      .optics .sample {height:145px;border-bottom:1px solid #ffffff1f}
+      .optics .readout {padding:18px 22px;line-height:1.8;color:#adbed0;font-size:13px}
+      .optics .readout b {color:#f3f7fd;font:600 26px monospace;display:block;margin-bottom:6px}
+      .optics .chart {padding:20px;display:flex;flex-direction:column;justify-content:space-between}
+      .optics .legend {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+      .optics .legend span {color:#81e6d5;font:14px monospace}
+      .optics svg {width:100%;height:auto;max-height:260px}
+      @media(max-width:850px){.optics{grid-template-columns:1fr}.optics .sample{height:100px}}
     </style>
-    """,
-    unsafe_allow_html=True,
-)
-st.markdown(
-    """
-    <div class="competition-banner" aria-label="竞赛展示模式">
-      <strong>竞赛展示模式</strong>
-      <span>目标颜色 → 候选搜索 → 光谱 / 色度 → 结果导出</span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-st.markdown(
-    """
-    <div class="workflow-hint" aria-label="工作流">
-      使用顺序：输入目标颜色 → 调整结构 → 查看结果 → 导出记录。
-    </div>
     """,
     unsafe_allow_html=True,
 )
@@ -2002,7 +2017,7 @@ if _audited_sample_notice:
 
 # Sidebar controls
 with st.sidebar:
-    st.header('⚙️ 参数控制')
+    st.header('结构与材料')
     st.button(
         "加载已审核示例",
         key="load_audited_reference_sample",
@@ -2016,7 +2031,7 @@ with st.sidebar:
     st.caption("TiO2/SiO2/air · TM · 0° · D/H/P=140/281/407 nm")
     _structure_options = ['单柱', '双柱', 'FP 腔（Fabry-Pérot）']
     st.radio(
-        '📏 结构类型',
+        '结构类型',
         _structure_options,
         key="structure_type_control",
         on_change=sync_enum_from_widget,
@@ -2092,7 +2107,7 @@ with st.sidebar:
     angle = float(st.session_state.a_val)
 
     st.divider()
-    st.header('🔭 远场传播 (角谱理论)')
+    st.header('远场传播')
     if is_fp:
         st.caption(
             "FP-TMM 是平面薄膜腔路线，本路线未使用角谱远场。"
@@ -2209,7 +2224,7 @@ with st.sidebar:
             f"用户 ML 偏好已保留为{_ml_preference_label}，返回适用路线后恢复。"
         )
     st.divider()
-    st.header('📏 纳米柱尺寸')
+    st.header('纳米柱尺寸')
     _single_geometry_invalid = False
     st.caption('单柱/双柱纳米柱或FP腔 | 双柱模式搜索空间大')
 
@@ -2669,7 +2684,7 @@ else:
     if use_single_ml:
         _rcwa_route_eligible = bool(
             _rcwa_ml_ready and _rcwa_runtime_binding is not None
-            and abs(float(angle)) < 5
+            and abs(float(angle)) < 1e-9
         )
         _rcwa_spectrum_predictor = None
         try:
@@ -2701,7 +2716,7 @@ else:
                 _route_model_version = ", ".join(
                     os.path.basename(path)
                     for path in _rcwa_runtime_binding.session_paths)
-                _route_boundary = "RCWA 训练代理，不是本次直接 RCWA 求解"
+                _route_boundary = "历史 RCWA 训练代理，训练池与权重的对应关系待核验，仅供候选筛选。"
                 _route_reason = "无回退；RCWA 代理已成功加载并返回预测。"
                 _route_model_state = "loaded_and_called"
             else:
@@ -2891,10 +2906,9 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 # Tab 1: 实时预览
 with tab1:
     _color_available = bool(_forward.spectrum_available and _forward.rgb is not None)
-    hex_color = rgb_to_hex(rgb) if _color_available else "#251F2B"
+    hex_color = rgb_to_hex(rgb) if _color_available else "#1b293b"
     r255, g255, b255 = rgb_255(rgb)
 
-    _render_result_provenance(_forward.provenance)
 
     # --- Correction hint for dual-pillar ---
     if st.session_state.get('dual_pillar', False):
@@ -2912,25 +2926,9 @@ with tab1:
         param_info = f"D1={st.session_state.d1_val:.0f}nm H1={st.session_state.h1_val:.0f}nm | D2={st.session_state.d2_val:.0f}nm H2={st.session_state.h2_val:.0f}nm | P={period:.0f}nm"
     else:
         param_info = f"D={diameter:.0f}nm  H={height:.0f}nm  P={period:.0f}nm"
-    st.markdown(f"""
-    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:16px;
-                background:linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-                border-radius:16px;margin-bottom:20px;">
-      <div style="width:clamp(88px,30vw,130px);height:clamp(88px,30vw,130px);background:{hex_color};
-                  border-radius:16px;box-shadow:0 8px 32px {hex_color}66,
-                  inset 0 1px 0 rgba(255,255,255,0.3);flex-shrink:0;"></div>
-      <div style="color:#e0e0e0;min-width:0;overflow-wrap:anywhere;word-break:break-word;">
-        <div style="font-size:12px;opacity:0.72;margin-bottom:4px;">当前路线颜色 · 由当前路线光谱计算</div>
-        <div style="font-size:24px;font-weight:700;margin-bottom:6px;">{"不可用" if not _color_available else hex_color}</div>
-        <div style="font-size:14px;opacity:0.85;">{"当前路由未生成可用颜色" if not _color_available else f"RGB({r255}, {g255}, {b255})"}</div>
-        <div style="margin-top:10px;font-size:13px;opacity:0.6;line-height:1.6;">
-          {(_forward.provenance.get('material', material) if is_fp else material)} on {(_forward.provenance.get('substrate', substrate) if is_fp else substrate)}<br>
-          {param_info}<br>
-          {polarization} &nbsp; &theta;={angle:.0f}&deg;
-        </div>
-      </div>
-    </div>
-    """, unsafe_allow_html=True)
+    from preview_panel import render_preview
+    render_preview(_forward, hex_color, (r255, g255, b255), param_info, material, substrate, angle, polarization)
+    _render_result_provenance(_forward.provenance)
     _render_reference_recheck(
         structure_type=_structure_type,
         material=material,
@@ -2943,7 +2941,7 @@ with tab1:
         period_nm=period,
         forward=_forward,
     )
-    st.caption("下一步：查看“光谱”页核对输出，或进入“逆设计”页匹配目标色；导出入口在侧栏。")
+
 
     # --- AI Analysis (temporarily hidden) ---
     if ENABLE_LLM_FEATURES:
@@ -2982,7 +2980,7 @@ with tab1:
         )
 
     # --- Pillar visualization with pure CSS (non-FP only) ---
-    if not is_fp:
+    if not is_fp and not is_dual:
         scale = 160.0 / max(height, 100)
         pw = max(diameter * scale * 0.45, 20)
         ph = height * scale * 0.45
@@ -2990,7 +2988,7 @@ with tab1:
         period_w = period * scale * 0.45
 
         st.markdown(f"""
-        <div style="background:#1a1a2e;border-radius:16px;padding:24px 24px 16px 24px;">
+        <div style="background:#121e2d;border-radius:16px;padding:24px 24px 16px 24px;">
           <div style="text-align:center;color:#888;font-size:12px;margin-bottom:16px;
                       letter-spacing:0.5px;">
             CROSS-SECTION &nbsp;&middot;&nbsp; {param_info}
@@ -3440,7 +3438,7 @@ with tab2:
         _clear_inverse_results()
         with st.spinner("🎯 智能网格搜索中 (两阶段: 粗→精)..."):
             try:
-                result = ml_module.smart_grid_search(
+                result = _bound_grid_search(
                     target_rgb_norm, material=material, substrate=substrate,
                     angle_deg=angle, polarization=polarization,
                     coarse_n=12, top_k=5, fine_steps=5, fine_range=6.0
@@ -3457,7 +3455,7 @@ with tab2:
                     h_sg = bp.height_nm
                     p_sg = bp.period_nm
 
-                    rc = [max(0, min(255, int(c * 255))) for c in pred_rgb]
+                    rc = rgb_255(pred_rgb)
                     hex_sg = f"#{rc[0]:02x}{rc[1]:02x}{rc[2]:02x}"
                     st.session_state._sg_d = float(d_sg)
                     st.session_state._sg_h = float(h_sg)
@@ -3481,9 +3479,9 @@ with tab2:
                     st.caption("候选比较（同一材料 / 衬底 / 偏振 / 入射角）")
                     for idx, cand in enumerate(result[:3]):
                         cb = cand[1]
-                        c_hex = f"#{max(0,min(255,int(cand[2][0]*255))):02x}{max(0,min(255,int(cand[2][1]*255))):02x}{max(0,min(255,int(cand[2][2]*255))):02x}"
+                        c_hex = rgb_to_hex(cand[2])
                         _render_inverse_candidate_card(
-                            idx + 1, c_hex, [int(cand[2][0] * 255), int(cand[2][1] * 255), int(cand[2][2] * 255)],
+                            idx + 1, c_hex, rgb_255(cand[2]),
                             cand[4], f"D={cb.diameter_nm:.1f}nm · H={cb.height_nm:.1f}nm · P={cb.period_nm:.1f}nm",
                             _sg_contract, material, substrate, polarization, angle,
                             apply_key="apply_sg_result" if idx == 0 else None,
@@ -3514,7 +3512,7 @@ with tab2:
                     else:
                         _gd_method = "fano"
                         d_gd, h_gd, p_gd, pred_rgb, loss = result
-                    rc = [max(0, min(255, int(c * 255))) for c in pred_rgb]
+                    rc = rgb_255(pred_rgb)
                     hex_gd = f"#{rc[0]:02x}{rc[1]:02x}{rc[2]:02x}"
                     from color_utils import rgb_to_lab_scalar, delta_e2000_scalar
                     de_gd = delta_e2000_scalar(rgb_to_lab_scalar(pred_rgb), rgb_to_lab_scalar(target_rgb_norm))
@@ -3578,7 +3576,7 @@ with tab2:
                     st.warning("双柱梯度不可用: 需要ONNX双柱模型")
                 else:
                     d1_gd, h1_gd, d2_gd, h2_gd, p_gd, pred_rgb, loss = result
-                    rc = [max(0, min(255, int(c * 255))) for c in pred_rgb]
+                    rc = rgb_255(pred_rgb)
                     hex_gd = f"#{rc[0]:02x}{rc[1]:02x}{rc[2]:02x}"
                     from color_utils import rgb_to_lab_scalar, delta_e2000_scalar
                     de_gd = delta_e2000_scalar(rgb_to_lab_scalar(pred_rgb), rgb_to_lab_scalar(target_rgb_norm))
@@ -4507,7 +4505,7 @@ with tab4:
         # the preview, spectrum plot, and CSV export.
         try:
             if _forward.spectrum_available:
-                _xyz = np.asarray(spectrum_to_xyz(_forward.wavelengths_nm, _forward.reflectance), dtype=float)
+                _xyz = spectrum_to_xyz_d65(_forward.reflectance, _forward.wavelengths_nm)
                 _xy = xyz_to_xy(_xyz)
                 px, py = float(_xy[0]), float(_xy[1])
                 if np.isfinite(px) and np.isfinite(py):
@@ -4784,12 +4782,12 @@ with tab5:
         elif not _smart_grid_has_local_weights(mat, sub):
             rows.append(BenchmarkRow.unavailable(
                 "smart", "智能网格", route="RCWA-trained ML surrogate",
-                detail="缺少当前 TiO2/SiO2 配对的本地 PyTorch 批量搜索权重。",
+                detail="未找到匹配的 ONNX 权重。",
             ))
         else:
             t0 = time.perf_counter()
             try:
-                result = ml_module.smart_grid_search(
+                result = _bound_grid_search(
                     target_rgb, material=mat, substrate=sub,
                     angle_deg=0.0, polarization="TE (s-pol)",
                     coarse_n=12, top_k=1, fine_steps=5, fine_range=6.0,
@@ -4903,7 +4901,7 @@ with tab5:
                 ):
                     continue
                 try:
-                    result = ml_module.smart_grid_search(
+                    result = _bound_grid_search(
                         target_rgb, material=material_name, substrate=sub,
                         angle_deg=0.0, polarization="TE (s-pol)",
                         coarse_n=8, top_k=1, fine_steps=3, fine_range=6.0,

@@ -1,0 +1,31 @@
+{
+  "schema": "competition-tio2-air-day-color-audit-v1",
+  "records_path": "C:\\Users\\A\\Desktop\\AI超表面结构色智能设计系统\\competition\\tio2_air_reference_records_v1.jsonl",
+  "records_sha256": "01BD65E80DF2A3C55BD92316CCD7882CD050969057278DB885BD0EAE83BB8403",
+  "source_records": 21088,
+  "unique_full_input_identities": 21083,
+  "duplicate_identity_groups": 5,
+  "duplicate_identity_rows": 5,
+  "duplicate_R_max_abs_differences": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "colorimetry": "paper2-d65-v1 / CIE 1931 2 degree / direct XYZ-to-Lab / clipped sRGB display",
+  "max_abs_label_recompute_difference": {
+    "xyz": 5.229479488333411e-10,
+    "lab": 6.151482345728709e-07,
+    "srgb_display": 1.4685386837132164e-08
+  },
+  "invalid_records": 0,
+  "checks": {
+    "all_records_valid": true,
+    "xyz_recomputed": true,
+    "lab_recomputed": true,
+    "srgb_recomputed": true,
+    "duplicate_outputs_identical": true
+  },
+  "interpretation": "Stored display colors agree with independent D65 recomputation from each reflectance spectrum. This checks color conversion consistency, not RCWA convergence or surrogate accuracy."
+}

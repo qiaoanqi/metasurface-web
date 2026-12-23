@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 CORE_FILES = (
-    "app.py", "engine.py", "ccm.py", "color_utils.py", "fp_cavity.py",
+    "app.py", "preview_panel.py", "paper2_colorimetry.py", "scripts/audit_forward_mlp_v8_sub_conversion.py", "engine.py", "ccm.py", "color_utils.py", "fp_cavity.py",
     "ml_module.py", "rl_design.py", "torch_model.py", "requirements-web.txt",
     "ui_analysis_snapshots.py", "ui_benchmark_contracts.py", "ui_cie_contracts.py",
     "ui_engine_session.py", "ui_fdtd_asset.py", "ui_forward_routes.py",
@@ -34,7 +34,6 @@ COMPETITION_FILES = (
     "competition/13_公开资源索引.md",
 )
 
-MODEL_GLOB = "models/forward_mlp_rcwa_*.onnx"
 STATIC_ROOT = Path("competition/website展示页_校赛副本")
 
 
@@ -62,10 +61,15 @@ def build(root: Path, output: Path) -> dict[str, object]:
     with tempfile.TemporaryDirectory(prefix="metasurface-web-") as temp_dir:
         staging = Path(temp_dir) / "ai_metasurface_web_bundle_v1"
         staging.mkdir()
+        assets = json.loads((root / "protocols/web_assets_v1.json").read_text(encoding="utf-8"))
+        for relative, expected in assets.items():
+            if not (root / relative).is_file() or sha256(root / relative).lower() != expected:
+                raise ValueError(f"Missing or changed asset {relative}. Run scripts/restore_web_assets.py")
         for relative in CORE_FILES + COMPETITION_FILES:
             copy_file(root, staging, relative)
-        for source in sorted(root.glob(MODEL_GLOB)):
-            copy_file(root, staging, source.relative_to(root).as_posix())
+        for relative in sorted(assets):
+            if relative.endswith(".onnx"):
+                copy_file(root, staging, relative)
 
         static_target = staging / "static"
         shutil.copytree(
@@ -81,6 +85,8 @@ def build(root: Path, output: Path) -> dict[str, object]:
         ):
             copy_file(root, staging, relative)
 
+        for artifact in static_target.rglob("desktop.ini"):
+            artifact.unlink()
         files = {
             path.relative_to(staging).as_posix(): "sha256:" + sha256(path)
             for path in sorted(staging.rglob("*"))

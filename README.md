@@ -4,13 +4,14 @@
 
 ## 当前入口
 
-- 在线展示页：<http://47.111.14.70/>
-- 在线交互页：<http://47.111.14.70/app/>
+- 本机交互台 <http://127.0.0.1:8512/>
+- 公网地址待重新核验。下列 GitHub Release 是历史竞赛版，本分支修订请使用源码启动。
+
 - GitHub 代码仓库：<https://github.com/qiaoanqi/metasurface-web>
 - 系统文档与资源索引：[competition/13_公开资源索引.md](competition/13_公开资源索引.md)
 - 离线包：<https://github.com/qiaoanqi/metasurface-web/releases/download/competition-web-v1.0.0/ai_metasurface_web_bundle_v1.zip>
 
-二维码当前直接指向在线交互页 `/app/`。公网 IP 变更后，需要同步更新二维码、网站链接和本文件中的地址。
+新版展示页使用同源 `/app/`，本机预览使用 8512 端口。
 
 报名系统中的队伍身份信息仍单独填写，公开仓库只保留竞赛运行时、展示页和脱敏说明。
 
@@ -44,6 +45,7 @@
 
 ```bash
 python -m pip install -r requirements-web.txt
+python scripts/restore_web_assets.py
 python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8512
 ```
 
@@ -75,11 +77,11 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8512
 
 ## 云端部署
 
-### 当前阿里云入口
+### 本地复核和打包
 
-- 展示页：<http://47.111.14.70/>
-- 交互页：<http://47.111.14.70/app/>
-- 健康检查：<http://47.111.14.70/health>
+已有官方 v1 ZIP 时可执行 `python scripts/restore_web_assets.py --zip <ZIP路径>`，仅恢复清单中的数据与权重，逐项校验。可用 `python scripts/build_web_deployment_bundle.py` 打包，用 `python scripts/smoke_web_bundle.py dist/ai_metasurface_web_bundle_v1.zip --exercise-assets` 检查。
+
+科研依赖见 requirements.txt。当前版本修正入射角并将预览、参考复核、ONNX 网格排序及新版闭环的光谱转换统一至 D65。历史代理的训练来源和收敛尚待复核。旧论文复现指南保留历史版本口径。新版生成数据须另存且携带求解器版本，旧池不能直接输入新版训练过程。网格搜索使用历史 ONNX 代理，梯度搜索另需 PyTorch，图案及其他辅助路线仍按各自近似计算。
 
 部署、更新和回滚命令见 [deployment/DEPLOY_TO_ECS.md](deployment/DEPLOY_TO_ECS.md)。
 

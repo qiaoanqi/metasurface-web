@@ -380,12 +380,12 @@ def inverse_method_registry(
         single_ok = bool(common_ok and primary_torch_ready and normal_incidence and is_te)
         states = {
             "smart": InverseMethodState(
-                "smart", "智能网格", "两阶段 RCWA 训练代理搜索", smart_ok,
+                "smart", "智能网格", "历史 RCWA 代理候选搜索，物理精度待复核", smart_ok,
                 "可用：本地 RCWA 代理与批量搜索权重已就绪。" if smart_ok else
                 "不可用：当前几何无效。" if not context.geometry_valid else
                 "不可用：当前材料或衬底不在该代理模型的注册范围。" if not (supported_material and supported_substrate) else
                 "不可用：缺少 smart 代理对 TM 或非 0° 入射的版本化训练域证据。" if not (is_te and normal_incidence) else
-                "不可用：未加载匹配的 RCWA 代理，或缺少智能网格所需 .pt 权重。",
+                "不可用：未加载匹配的 RCWA 代理，或缺少智能网格所需 ONNX 权重。",
             ),
             "single": InverseMethodState(
                 "single", "单柱梯度", "本地 PyTorch 代理梯度优化", single_ok,

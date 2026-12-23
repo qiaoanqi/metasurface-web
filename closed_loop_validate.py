@@ -29,7 +29,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import ml_module
-from color_utils import spectrum_to_srgb, rgb_to_lab, delta_e2000
+from color_utils import rgb_to_lab, delta_e2000
+from paper2_colorimetry import spectrum_to_labels_d65
 from rcwa_batch import rcwa_spectrum
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, TimeoutError as FuturesTimeoutError
@@ -148,7 +149,7 @@ def _rcwa_compute(D, H, P, material_short, substrate_short, nG, Nxy):
     """Internal: single RCWA computation without timeout protection."""
     R, T = rcwa_spectrum(D, H, P, WL, nG_req=nG, Nxy=Nxy,
                          material=material_short, substrate=substrate_short, angle_deg=0.0)
-    rgb = spectrum_to_srgb(WL, np.clip(R, 0, None))
+    rgb = spectrum_to_labels_d65(R, WL)["srgb_display"]
     return np.array(rgb), R, T
 
 
@@ -202,7 +203,7 @@ def run_one_target(name, target_rgb, ml_mat, ml_sub, rcwa_mat, rcwa_sub, nG):
         return rec
 
     ach_rgb, R_spec, T_spec = ver
-    ach_de = delta_e2000(rgb_to_lab(ach_rgb), rgb_to_lab(np.array(target_rgb)))
+    ach_de = delta_e2000(spectrum_to_labels_d65(R_spec)["lab"], rgb_to_lab(np.array(target_rgb)))
     rec.update({
         'ach_rgb': list(ach_rgb),
         'ach_de2000': float(ach_de),
@@ -247,14 +248,14 @@ def run_one_target_hybrid(name, target_rgb, ml_mat, ml_sub, rcwa_mat, rcwa_sub, 
         if ver is None:
             continue
         ach_rgb, R_spec, T_spec = ver
-        ach_de = delta_e2000(rgb_to_lab(ach_rgb), target_lab)
+        ach_de = delta_e2000(spectrum_to_labels_d65(R_spec)["lab"], target_lab)
         n_verified += 1
         all_verified.append((float(ach_de), float(pred_de)))
         rt = float(np.mean(R_spec + T_spec))
         if idx == 0:
             naive = (float(ach_de), D, H, P, list(ach_rgb), float(pred_de))
         if best is None or ach_de < best[0]:
-            best = (float(ach_de), D, H, P, list(ach_rgb), float(pred_de), rt)
+            best = (float(ach_de), D, H, P, list(ach_rgb), float(pred_de), rt, list(pred_rgb))
 
     rec['rcwa_time_s'] = t_rcwa_total
     rec['n_verified'] = n_verified
@@ -263,10 +264,10 @@ def run_one_target_hybrid(name, target_rgb, ml_mat, ml_sub, rcwa_mat, rcwa_sub, 
         rec['status'] = 'rcwa_fail'
         return rec
 
-    ach_de, D, H, P, ach_rgb, pred_de, rt = best
+    ach_de, D, H, P, ach_rgb, pred_de, rt, best_rgb = best
     rec.update({
         'D': D, 'H': H, 'P': P,
-        'pred_rgb': list(res[0][2]),
+        'pred_rgb': best_rgb,
         'pred_de2000': pred_de,            # hybrid-best 候选的 ML 自称
         'ach_rgb': ach_rgb,
         'ach_de2000': ach_de,              # hybrid 实测 (headline)
@@ -376,7 +377,7 @@ def convergence_verify(input_pkl, nG_list, Nxy=256, out_path=None):
             if ver is None:
                 continue
             rgb, R_spec, T_spec = ver
-            de = delta_e2000(rgb_to_lab(rgb), target_lab)
+            de = delta_e2000(spectrum_to_labels_d65(R_spec)["lab"], target_lab)
             de_by_nG[g].append(de)
             rt_by_nG[g].append(float(np.mean(R_spec + T_spec)))
             de_this.append(de)
@@ -456,6 +457,8 @@ def main():
     print(f"模式: {args.mode} | 材料: {args.material} | 衬底: {substrates} | nG={args.nG} | "
           f"rerank={'naive' if args.rerank <= 0 else f'hybrid top-{args.rerank}'} | out={out}")
 
+    if os.path.exists(out) and not args.resume:
+        raise FileExistsError("Choose a new output path for D65 validation")
     # --- resume: 载入已完成记录, 按 (name, substrate) 跳过 ---
     all_records = []
     done_keys = set()
@@ -463,11 +466,14 @@ def main():
         try:
             with open(out, 'rb') as f:
                 all_records = pickle.load(f)
+            if any(r.get("protocol") != "air-d65-onnx-v2" or r.get("nG") != args.nG
+                   or r.get("material") != rcwa_mat or r.get("rerank") != args.rerank
+                   for r in all_records):
+                raise ValueError("Incompatible validation records")
             done_keys = {(r.get('name'), r.get('substrate')) for r in all_records}
             print(f"[resume] 已载入 {len(all_records)} 条完成记录, 跳过同名目标")
         except Exception as e:
-            print(f"[resume] 载入失败 ({e}), 从头开始")
-            all_records = []
+            raise RuntimeError("Cannot resume validation") from e
 
     for sub_short in substrates:
         ml_sub = SHORT_SUB[sub_short]
@@ -489,6 +495,7 @@ def main():
                                             args.nG, rerank_k=args.rerank)
             else:
                 rec = run_one_target(name, rgb, ml_mat, ml_sub, rcwa_mat, rcwa_sub, args.nG)
+            rec.update(protocol="air-d65-onnx-v2", nG=args.nG, rerank=args.rerank)
             sub_records.append(rec)
             all_records.append(rec)
             done_keys.add((name, rcwa_sub))

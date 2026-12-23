@@ -1,0 +1,2 @@
+scripts/audit_forward_mlp_v8_sub_conversion.py -text
+data/externals/aSi_PierceSpicer1972.csv -text whitespace=cr-at-eol
