@@ -63,11 +63,21 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8512
 
 ### 运行检查与测试
 
+Web 运行依赖安装后，运行测试时加装 `pytest`，运行静态检查时加装 `ruff`。
+
 ```bash
-pytest -q tests/test_science_web_v2.py tests/test_competition_local_release.py
+python -m pip install "pytest>=8,<10" "ruff>=0.12,<1"
+pytest -q tests/test_competition_local_release.py
 python scripts/audit_ui_architecture.py
 python scripts/verify_ui_release.py --root .
 ruff check
+```
+
+科学回归测试包含 RCWA 求解检查，运行该测试时另装 `grcwa`。启动竞赛交互台所需的依赖见 `requirements-web.txt`。
+
+```bash
+python -m pip install grcwa==0.1.2
+pytest -q tests/test_science_web_v2.py
 ```
 
 ---

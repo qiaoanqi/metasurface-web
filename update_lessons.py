@@ -1,9 +1,9 @@
-﻿import os
+﻿import argparse
 from pathlib import Path
-os.chdir(Path(__file__).resolve().parent)
+import sys
 
-with open("_archive/old_drafts/LESSONS.md", "r", encoding="utf-8") as f:
-    old = f.read()
+ROOT = Path(__file__).resolve().parent
+DEFAULT_INPUT = ROOT / "_archive/old_drafts/LESSONS.md"
 
 new_section = '''
 ---
@@ -60,7 +60,28 @@ new_section = '''
 - 待作者信息→cover letter→OE模板切换→投稿
 '''
 
-with open("LESSONS.md", "w", encoding="utf-8") as f:
-    f.write(old + new_section)
+def main() -> int:
+    parser = argparse.ArgumentParser(description="将追加段落写入复盘文档副本。")
+    parser.add_argument("--input", type=Path, help="源 Markdown 文件，可位于仓库外")
+    parser.add_argument("--output", type=Path, default=ROOT / "LESSONS.md",
+                        help="输出 Markdown 文件，默认为仓库根目录的 LESSONS.md")
+    args = parser.parse_args()
 
-print("LESSONS.md updated. Old preserved in _archive/old_drafts/")
+    source = args.input if args.input is not None else DEFAULT_INPUT
+    try:
+        old = source.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if args.input is None:
+            print("未找到默认源文件 _archive/old_drafts/LESSONS.md。"
+                  "公开仓库已移出旧草稿，可用 --input 指定源文件，用 --output 指定输出文件。")
+            return 0
+        print("找不到 --input 指定的源文件。", file=sys.stderr)
+        return 1
+
+    args.output.write_text(old + new_section, encoding="utf-8")
+    print("复盘文档已更新。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
