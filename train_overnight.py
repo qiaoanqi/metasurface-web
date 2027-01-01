@@ -1,6 +1,7 @@
 ﻿import os, subprocess, sys
+from pathlib import Path
 
-BASE = r"C:\Users\A\Desktop\AI超表面结构色智能设计系统"
+BASE = str(Path(__file__).resolve().parent)
 os.chdir(BASE)
 
 TRAINS = [

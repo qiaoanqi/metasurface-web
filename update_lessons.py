@@ -1,5 +1,6 @@
 ﻿import os
-os.chdir(r"C:\Users\A\Desktop\AI超表面结构色智能设计系统")
+from pathlib import Path
+os.chdir(Path(__file__).resolve().parent)
 
 with open("_archive/old_drafts/LESSONS.md", "r", encoding="utf-8") as f:
     old = f.read()

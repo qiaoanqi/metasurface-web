@@ -3,7 +3,8 @@
 # We already have K=20 data. Run K=5,10,50.
 
 import subprocess, os, pickle, numpy as np, sys
-os.chdir(r"C:\Users\A\Desktop\AI超表面结构色智能设计系统")
+from pathlib import Path
+os.chdir(Path(__file__).resolve().parent)
 
 results = {}
 for K in [5, 10, 20, 50]:

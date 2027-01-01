@@ -1,5 +1,6 @@
 ﻿import pickle, os, numpy as np
-os.chdir(r"C:\Users\A\Desktop\AI超表面结构色智能设计系统")
+from pathlib import Path
+os.chdir(Path(__file__).resolve().parent)
 from color_utils import spectrum_to_srgb, rgb_to_lab, delta_e2000
 
 # a-Si mean predictor on full clean dataset
