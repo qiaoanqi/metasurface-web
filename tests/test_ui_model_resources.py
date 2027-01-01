@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import sys
 from types import SimpleNamespace
 import threading
 
@@ -9,7 +8,7 @@ import pytest
 
 from ui_model_resources import (
     BoundModelResource, ModelResourceDriftError, bound_model_context,
-    exception_has_model_resource_drift, get_bound_resource, register_first_resource,
+    exception_has_model_resource_drift, get_bound_resource, model_resource_drift_reason, register_first_resource,
     _reset_resource_registry_for_tests,
 )
 
@@ -130,14 +129,19 @@ def test_session_mutation_after_success_raises_drift_and_restores_ambient():
 
 
 def _assert_business_error_drift_evidence(error, expected_note):
-    legacy_python = sys.version_info[:2] == (3, 10)
-    if legacy_python and not hasattr(error, "__notes__"):
-        pytest.xfail("Python 3.10 lacks Exception.add_note() / __notes__ for drift evidence")
-
     assert any(expected_note in note for note in error.__notes__)
     assert exception_has_model_resource_drift(error)
-    if legacy_python:
-        pytest.fail("Drift evidence unexpectedly passed on Python 3.10; remove the xfail guard")
+    assert expected_note in model_resource_drift_reason(error)
+    wrapper = ValueError("wrapper")
+    wrapper.__cause__ = error
+    assert model_resource_drift_reason(wrapper) == model_resource_drift_reason(error)
+
+
+def test_business_note_is_not_model_drift():
+    error = RuntimeError("ordinary business failure")
+    error.__notes__ = ["previous unrelated evidence"]
+    assert not exception_has_model_resource_drift(error)
+    assert model_resource_drift_reason(error) == ""
 
 
 def test_session_mutation_then_business_error_preserves_error_and_restores_ambient():
@@ -147,6 +151,7 @@ def test_session_mutation_then_business_error_preserves_error_and_restores_ambie
     module = SimpleNamespace(session=ambient_b)
     resource = _resource("dual", "sha256:A", session_a)
     original_error = RuntimeError("business")
+    original_error.__notes__ = ["previous unrelated evidence"]
     observed_sessions = []
 
     def current_sessions():
@@ -163,6 +168,9 @@ def test_session_mutation_then_business_error_preserves_error_and_restores_ambie
             raise original_error
 
     assert captured.value is original_error
+    assert captured.value.__notes__[0] == "previous unrelated evidence"
+    assert captured.traceback[-1].name == (
+        "test_session_mutation_then_business_error_preserves_error_and_restores_ambient")
     assert module.session is ambient_b
     assert observed_sessions == [session_a, mutation_c]
     _assert_business_error_drift_evidence(captured.value, "runtime sessions changed")

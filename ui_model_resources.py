@@ -18,20 +18,24 @@ class ModelResourceDriftError(ModelResourceUnavailable):
 _DRIFT_NOTE_MARKER = "model resource changed during bound operation:"
 
 
-def exception_has_model_resource_drift(exc: BaseException) -> bool:
-    """Recognize drift even when a business exception remains primary."""
+def model_resource_drift_reason(exc: BaseException) -> str:
+    """Read resource identity evidence from an exception and its chain."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, ModelResourceUnavailable):
-            return True
-        if any(
-                _DRIFT_NOTE_MARKER in str(note)
-                for note in getattr(current, "__notes__", ())):
-            return True
+            return str(current).removeprefix(_DRIFT_NOTE_MARKER).strip() or type(current).__name__
+        for note in getattr(current, "__notes__", ()) or ():
+            if isinstance(note, str) and note.startswith(_DRIFT_NOTE_MARKER):
+                return note.removeprefix(_DRIFT_NOTE_MARKER).strip() or _DRIFT_NOTE_MARKER
         current = current.__cause__ or current.__context__
-    return False
+    return ""
+
+
+def exception_has_model_resource_drift(exc: BaseException) -> bool:
+    """Recognize drift even when a business exception remains primary."""
+    return bool(model_resource_drift_reason(exc))
 
 
 @dataclass(frozen=True)
@@ -187,7 +191,11 @@ def bound_model_context(
                 if operation_error is None:
                     raise drift
                 try:
-                    operation_error.add_note(str(drift))
+                    add_note = getattr(operation_error, "add_note", None)
+                    if callable(add_note):
+                        add_note(str(drift))
+                    else:
+                        operation_error.__notes__ = [*getattr(operation_error, "__notes__", ()), str(drift)]
                 except (AttributeError, TypeError):
                     pass
 

@@ -33,7 +33,7 @@ from ui_analysis_snapshots import (
 )
 from ui_model_resources import (
     BoundModelResource, ModelResourceDriftError, ModelResourceUnavailable,
-    bound_model_context, exception_has_model_resource_drift,
+    bound_model_context, model_resource_drift_reason,
     get_bound_resource, register_first_resource, resource_lock,
     validate_bound_resource,
 )
@@ -3177,9 +3177,10 @@ with tab1:
                         "rows": snapshot_rows,
                     }
             except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-                logging.error("sensitivity model resource drift: %s", exc)
+                reason = model_resource_drift_reason(exc)
+                logging.error("sensitivity model resource drift: %s", reason)
                 st.session_state.pop(_sensitivity_context.session_key, None)
-                st.error("灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_sensitivity_snapshot = False
             except EngineStateRestoreError as exc:
                 logging.error("sensitivity engine restore failed: %s", exc)
@@ -3193,10 +3194,11 @@ with tab1:
                     "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
                 }
             except Exception as exc:
-                if exception_has_model_resource_drift(exc):
-                    logging.error("sensitivity business error with model drift: %s", exc)
+                reason = model_resource_drift_reason(exc)
+                if reason:
+                    logging.error("sensitivity business error with model drift: %s (%s)", reason, exc)
                     st.session_state.pop(_sensitivity_context.session_key, None)
-                    st.error("灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                    st.error(f"灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                     _store_sensitivity_snapshot = False
                 else:
                     logging.warning("sensitivity analysis failed: %s", exc)
@@ -4170,9 +4172,10 @@ with tab4:
                     "cells": _cell_payload,
                 }
         except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-            logging.error("mapping model resource drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            logging.error("mapping model resource drift: %s", reason)
             st.session_state.pop(_mapping_context.session_key, None)
-            st.error("D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+            st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
             _store_mapping_snapshot = False
         except EngineStateRestoreError as exc:
             logging.error("mapping engine restore failed: %s", exc)
@@ -4186,10 +4189,11 @@ with tab4:
                 "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
             }
         except Exception as exc:
-            if exception_has_model_resource_drift(exc):
-                logging.error("mapping business error with model drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                logging.error("mapping business error with model drift: %s (%s)", reason, exc)
                 st.session_state.pop(_mapping_context.session_key, None)
-                st.error("D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_mapping_snapshot = False
             else:
                 logging.warning("mapping analysis failed: %s", exc)
@@ -5517,9 +5521,10 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 _angle_payload["model_artifact_version"] = (
                     _analysis_model_artifact_version(_angle_context))
         except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-            logging.error("angle scan model resource drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            logging.error("angle scan model resource drift: %s", reason)
             st.session_state.pop(_angle_context.session_key, None)
-            st.error("角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+            st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
             _store_angle_snapshot = False
         except EngineStateRestoreError as exc:
             logging.error("angle scan engine restore failed: %s", exc)
@@ -5533,10 +5538,11 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
             }
         except Exception as exc:
-            if exception_has_model_resource_drift(exc):
-                logging.error("angle business error with model drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                logging.error("angle business error with model drift: %s (%s)", reason, exc)
                 st.session_state.pop(_angle_context.session_key, None)
-                st.error("角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_angle_snapshot = False
             else:
                 logging.warning("angle scan analysis failed: %s", exc)

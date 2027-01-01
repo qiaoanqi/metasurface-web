@@ -410,6 +410,7 @@ def test_sensitivity_session_drift_stores_no_mutated_numeric_result(
     assert calls["perturbed"] == 1
     assert key not in at.session_state.filtered_state
     assert any("灵敏度分析模型会话身份发生漂移" in item.value for item in at.error)
+    assert any("runtime sessions changed" in item.value for item in at.error)
 
 
 def test_mapping_session_drift_clears_snapshot_and_stores_no_cells(
@@ -445,6 +446,7 @@ def test_mapping_session_drift_clears_snapshot_and_stores_no_cells(
     assert calls["perturbed"] >= 1
     assert key not in at.session_state.filtered_state
     assert any("D-H 映射模型会话身份发生漂移" in item.value for item in at.error)
+    assert any("runtime sessions changed" in item.value for item in at.error)
 
 
 def test_angle_session_drift_clears_snapshot_and_hides_export(
@@ -471,6 +473,7 @@ def test_angle_session_drift_clears_snapshot_and_hides_export(
     assert len(at.exception) == 0
     assert key not in at.session_state.filtered_state
     assert any("角扫模型会话身份发生漂移" in item.value for item in at.error)
+    assert any("runtime sessions changed" in item.value for item in at.error)
     assert not any(call["label"] == "下载角扫 JSON" for call in _offline_small_app)
 
 def test_fresh_fp_then_single_initializes_ready_preference_once(
