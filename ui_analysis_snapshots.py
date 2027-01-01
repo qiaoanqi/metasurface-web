@@ -343,6 +343,15 @@ def _analysis_artifact_fields(payload: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _colorimetry_fields(payload: Mapping[str, Any]) -> dict[str, str]:
+    if "colorimetry" not in payload:
+        return {}
+    value = payload["colorimetry"]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid analysis colorimetry")
+    return {"colorimetry": value}
+
+
 def _validate_sensitivity(payload: Mapping[str, Any]) -> dict[str, Any]:
     status = str(payload.get("status", ""))
     if status == "unavailable":
@@ -398,6 +407,7 @@ def _validate_sensitivity(payload: Mapping[str, Any]) -> dict[str, Any]:
         "status": status, "reason": "", "base_rgb": _finite_rgb(payload.get("base_rgb")),
         "rows": normalized_rows, "route_id": str(payload.get("route_id", "")),
         **_analysis_artifact_fields(payload),
+        **_colorimetry_fields(payload),
     }
 
 
@@ -520,6 +530,7 @@ def _validate_difference(payload: Mapping[str, Any]) -> dict[str, Any]:
         "status": status, "reason": "", "delta_e2000": metrics.tolist(),
         "fano_rgb": left.tolist(), "generic_rgb": right.tolist(),
         **_analysis_artifact_fields(payload),
+        **_colorimetry_fields(payload),
     }
     for row in normalized["fano_rgb"] + normalized["generic_rgb"]:
         _finite_rgb(row)

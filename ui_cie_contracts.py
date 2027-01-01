@@ -6,14 +6,15 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 
-from color_utils import spectrum_to_xyz, xyz_to_xy
-from ui_forward_routes import ForwardResult
+from paper2_colorimetry import d65_white_xyz
+from ui_forward_routes import ForwardResult, reflectance_color_d65, xyz_to_spectral_xy
 
 
 SRGB_TRIANGLE_XY = np.array(
     [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.64, 0.33]],
     dtype=float,
 )
+D65_WHITE_XY = tuple(xyz_to_spectral_xy(d65_white_xyz()))
 
 
 @dataclass(frozen=True)
@@ -95,15 +96,17 @@ def current_cie_point(forward: ForwardResult) -> CurrentCIEPoint:
     if forward.wavelengths_nm is None or forward.reflectance is None or forward.rgb is None:
         return CurrentCIEPoint(False, None, None, "当前可用结果缺少光谱或 RGB", caption)
     try:
-        xyz = np.asarray(
-            spectrum_to_xyz(forward.wavelengths_nm, forward.reflectance), dtype=float,
-        ).reshape(-1)
-        xy = np.asarray(xyz_to_xy(xyz), dtype=float).reshape(-1)
-        rgb = np.asarray(forward.rgb, dtype=float).reshape(-1)
+        xyz = forward.xyz
+        if xyz is None:
+            xyz = reflectance_color_d65(forward.wavelengths_nm, forward.reflectance)["xyz"]
+        xy = xyz_to_spectral_xy(xyz)
+        rgb = np.asarray(forward.rgb, dtype=float)
     except Exception as exc:
         return CurrentCIEPoint(
             False, None, None, f"当前光谱的 CIE 坐标计算失败：{type(exc).__name__}", caption)
-    if xy.shape != (2,) or rgb.shape != (3,) or not np.all(np.isfinite(xy)) or not np.all(np.isfinite(rgb)):
+    if xy.shape == (2,) and not np.isfinite(xy).all():
+        return CurrentCIEPoint(False, None, None, "当前光谱没有可定义的色度坐标", caption)
+    if xy.shape != (2,) or rgb.shape != (3,) or not np.all(np.isfinite(rgb)):
         return CurrentCIEPoint(False, None, None, "当前 CIE 点未通过形状或有限值校验", caption)
     return CurrentCIEPoint(True, (float(xy[0]), float(xy[1])), rgb.copy(), "", caption)
 

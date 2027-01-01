@@ -17,7 +17,7 @@ import ml_module
 import ui_model_difference_contracts as model_difference_contracts
 from ui_fdtd_asset import resolve_fdtd_evidence
 from ui_cie_contracts import (
-    GamutSamples, build_cie_plot_data, evaluate_gamut, forward_provenance_caption,
+    D65_WHITE_XY, GamutSamples, build_cie_plot_data, evaluate_gamut, forward_provenance_caption,
 )
 from ui_engine_session import (
     ENGINE_LIBRARY_KEY, ENGINE_SESSION_KEY,
@@ -33,7 +33,7 @@ from ui_analysis_snapshots import (
 )
 from ui_model_resources import (
     BoundModelResource, ModelResourceDriftError, ModelResourceUnavailable,
-    bound_model_context, exception_has_model_resource_drift,
+    bound_model_context, exception_has_model_resource_drift, model_resource_drift_reason,
     get_bound_resource, register_first_resource, resource_lock,
     validate_bound_resource,
 )
@@ -56,11 +56,13 @@ from ui_forward_routes import (
     ForwardResult, normalize_forward_result, sync_forward_status,
     inverse_candidates_available, mapping_domain_contract,
     build_mapping_cells, nearest_available_mapping_index, forward_export_basename,
-    MappingCellResult,
+    MappingCellResult, SPECTRAL_DELTA_E_COLORIMETRY, WEB_COLORIMETRY,
+    reflectance_color_d65, xyz_to_spectral_xy,
 )
 from ui_inverse_contracts import (
     InverseContext, InverseRun, build_inverse_candidate,
     candidate_parameter_updates, fp_search_cache_key,
+    FP_INVERSE_ALGORITHM_VERSION as _FP_INVERSE_ALGORITHM_VERSION,
     invalidate_inverse_run, inverse_context_fingerprint,
     inverse_method_registry, inverse_run_matches, serialize_inverse_run,
 )
@@ -74,18 +76,12 @@ from ui_benchmark_contracts import (
 ENABLE_LLM_FEATURES = False
 # 三方案搜索本身是本地确定性计算，不依赖 LLM，继续保留。
 ENABLE_MULTI_SCHEME_SEARCH = True
-_FP_INVERSE_ALGORITHM_VERSION = "fp-dbr-grid-v1"
 _DUAL_MODEL_RELATIVE_PATH = "models/dual_mlp_v3_multi.onnx"
 _DUAL_MODEL_VERSION = "dual_mlp_v3_multi.onnx"
 from color_utils import (
     CIE_WAVELENGTHS as _CIE_WAVELENGTHS, CIE_X as _CIE_X, CIE_Y as _CIE_Y, CIE_Z as _CIE_Z,
-    WL as _WL, CIE_NORM as _CIE_NORM, D65, SRGB_M as _SRGB_M_NP,
-    spectrum_to_xyz, xyz_to_srgb, spectrum_to_srgb, clamp01,
-    srgb_to_linear, rgb_to_xyz, xyz_to_xy, rgb_to_xy,
-    xyz_to_lab, rgb_to_lab, rgb_to_hex, rgb_255,
-    delta_e76, delta_e2000,
+    clamp01, rgb_to_lab, rgb_to_hex, rgb_255, delta_e2000,
 )
-from paper2_colorimetry import spectrum_to_xyz_d65, xyz_to_lab_d65
 from competition.reference_library import (
     ReferenceLibraryError,
     load_reference_library,
@@ -189,8 +185,6 @@ def _open_pattern_upload(uploaded_file):
         return None, {}, f"图像无法通过完整性校验：{type(exc).__name__}。"
 
 # ===================== Constants & Helpers =====================
-# D65 imported from color_utils
-
 # CIE 1931 data imported from color_utils
 
 
@@ -391,7 +385,7 @@ def _local_model_exists(relative_path):
 def _ui_code_artifact_identity(relative_paths):
     """Read current small route source bytes; never load a model/checkpoint."""
     dependencies = (
-        "app.py", "ui_analysis_snapshots.py", "ui_model_resources.py",
+        "app.py", "ui_analysis_snapshots.py", "ui_model_resources.py", "paper2_colorimetry.py",
         *tuple(relative_paths),
     )
     return source_artifact_identity(
@@ -1078,7 +1072,7 @@ def _analysis_model_artifact_version(context):
     return "not_applicable"
 
 
-def _bound_runtime_context(structure_type, route_id, material, substrate):
+def _bound_runtime_context(structure_type, route_id, material, substrate, *, guard_points=False):
     """Install one strong resource only for the duration of a preview/analysis call."""
     structure = str(structure_type)
     route = str(route_id)
@@ -1096,6 +1090,7 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             _dual_model_disk_identity,
             lambda: (getattr(ml_module, "_DUAL_ORT_SESSION", None),),
             _dual_resource_context_key(),
+            guard_points=guard_points,
         )
     if structure == "single" and route in {
         "ml_surrogate", "generic-fano-resmlp-v8-sub-onnx-only",
@@ -1114,6 +1109,7 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             _primary_model_disk_identity,
             lambda: (getattr(ml_module, "_ORT_SESSION", None),),
             _primary_resource_context_key(),
+            guard_points=guard_points,
         )
     if structure == "single" and route == "rcwa_surrogate":
         resource = _rcwa_runtime_binding
@@ -1141,8 +1137,9 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             lambda: _rcwa_model_disk_identity(material, substrate),
             lambda: _current_rcwa_sessions(material, substrate),
             _rcwa_resource_context(material, substrate)[0],
+            guard_points=guard_points,
         )
-    return nullcontext(None)
+    return nullcontext(nullcontext if guard_points else None)
 
 
 def _rcwa_model_version(material, substrate):
@@ -1399,7 +1396,7 @@ def _render_reference_recheck_details(
         difference = compared_reflectance - match.reflectance
         max_abs_difference = float(np.max(np.abs(difference)))
         rmse = float(np.sqrt(np.mean(np.square(difference))))
-        current_lab = xyz_to_lab_d65(spectrum_to_xyz_d65(compared_reflectance, reference_wavelengths))
+        current_lab = reflectance_color_d65(reference_wavelengths, compared_reflectance)["lab"]
         delta_e = float(delta_e2000(current_lab, match.lab_d65))
         st.caption("色差按两条光谱的 D65 加权 XYZ 直接计算，显示色经过 sRGB 裁剪。")
         metric_cols = st.columns(3)
@@ -1447,7 +1444,7 @@ def _render_reference_recheck_details(
                 "comparison": {
                     "max_abs_reflectance_difference": max_abs_difference,
                     "reflectance_rmse": rmse,
-                    "colorimetry": "D65 / CIE 1931 2° / unclipped Lab",
+                    "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                     "current_lab_d65": current_lab.tolist(),
                     "delta_e2000": delta_e,
                 },
@@ -2513,35 +2510,33 @@ def _forward_result(wavelengths, reflectance, provenance, *, rgb=None, error="")
 @st.cache_data(show_spinner=False)
 def _cached_mapping_forward(
     route_id, model_version, artifact_version, d_nm, h_nm, p_nm, material, substrate,
-    polarization, angle_deg, far_field, na, theta_obs,
+    polarization, angle_deg, far_field, na, theta_obs, *, _point_guard,
 ):
     """Evaluate one map point through the selected forward family only."""
     del model_version, artifact_version  # Both remain part of the Streamlit cache key.
     try:
-        if route_id == "rcwa_surrogate":
-            with _bound_runtime_context(
-                    "single", "rcwa_surrogate", material, substrate):
+        # Check the binding before Streamlit can cache the point's result.
+        with _point_guard():
+            if route_id == "rcwa_surrogate":
                 spectrum = _predict_rcwa_spectrum_strict(
                     d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
-            if spectrum is None:
-                return ForwardResult(None, None, None, {}, False, "RCWA 代理未返回光谱")
-            return _forward_result(ml_module.WL, spectrum, {})
-        if route_id == "ml_surrogate":
-            with _bound_runtime_context(
-                    "single", "ml_surrogate", material, substrate):
+                if spectrum is None:
+                    return ForwardResult(None, None, None, {}, False, "RCWA 代理未返回光谱")
+                return _forward_result(ml_module.WL, spectrum, {})
+            if route_id == "ml_surrogate":
                 spectrum = ml_module.predict_generic_spectrum(
                     d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
-            if spectrum is None:
-                return ForwardResult(None, None, None, {}, False, "通用 ML 代理未返回光谱")
-            return _forward_result(ml_module.WL, spectrum, {})
-        if route_id in {"lorentz_fano_fallback", "far_field_postprocessing"}:
-            wavelengths, reflectance = _cached_physical_forward(
-                d_nm, h_nm, p_nm, material, substrate, polarization, angle_deg,
-                0.0, 0.0, False, far_field, na, theta_obs)
-            return _forward_result(wavelengths, reflectance, {})
-    except (ModelResourceDriftError, ModelResourceUnavailable):
-        raise
+                if spectrum is None:
+                    return ForwardResult(None, None, None, {}, False, "通用 ML 代理未返回光谱")
+                return _forward_result(ml_module.WL, spectrum, {})
+            if route_id in {"lorentz_fano_fallback", "far_field_postprocessing"}:
+                wavelengths, reflectance = _cached_physical_forward(
+                    d_nm, h_nm, p_nm, material, substrate, polarization, angle_deg,
+                    0.0, 0.0, False, far_field, na, theta_obs)
+                return _forward_result(wavelengths, reflectance, {})
     except Exception as exc:
+        if exception_has_model_resource_drift(exc):
+            raise
         return ForwardResult(
             None, None, None, {}, False,
             f"映射路线求值失败: {type(exc).__name__}")
@@ -2566,6 +2561,8 @@ def _predict_rcwa_spectrum_strict(d_nm, h_nm, p_nm, angle_deg, polarization, mat
             spec = ml_module._ensemble_predict(material, substrate, x)
             return None if spec is None else np.clip(spec, 0, None)
     except Exception as exc:
+        if exception_has_model_resource_drift(exc):
+            raise
         logging.debug("strict RCWA surrogate failed: %s", exc)
     return None
 
@@ -3025,7 +3022,7 @@ with tab1:
         _sensitivity_runtime_issue = _analysis_runtime_identity_issue(
             _sensitivity_context)
         _sensitivity_execution_available = bool(
-            _forward.spectrum_available and _sensitivity_artifact_available
+            _forward.spectrum_available and _forward.lab is not None and _sensitivity_artifact_available
             and not _sensitivity_runtime_issue)
         _sensitivity_load = load_analysis_snapshot(st.session_state, _sensitivity_context)
         run_sensitivity = st.button(
@@ -3121,7 +3118,7 @@ with tab1:
                     _sensitivity_route = FrozenSpectrumRoute(
                         _analysis_route_id, _analysis_route_label,
                         lambda geometry: _sensitivity_forward(geometry))
-                    base_lab = rgb_to_lab(np.asarray(rgb, dtype=float))
+                    base_lab = _forward.lab
                     snapshot_rows = []
                     for label, key in params:
                         resolved = [
@@ -3142,7 +3139,7 @@ with tab1:
                             if (
                                 route_ok and resolution.status == "available"
                                 and result is not None and result.spectrum_available
-                                and result.rgb is not None
+                                and result.rgb is not None and result.lab is not None
                             ):
                                 varied_rgb = np.asarray(result.rgb, dtype=float)
                                 sides[side_name] = {
@@ -3151,7 +3148,7 @@ with tab1:
                                     "evaluated_value": resolution.evaluated_value,
                                     "actual_delta_nm": resolution.actual_delta_nm,
                                     "rgb": varied_rgb.tolist(),
-                                    "delta_e2000": float(delta_e2000(base_lab, rgb_to_lab(varied_rgb))),
+                                    "delta_e2000": float(delta_e2000(base_lab, result.lab)),
                                     "reason": "",
                                 }
                             else:
@@ -3169,6 +3166,7 @@ with tab1:
                     _sensitivity_payload = {
                         "status": "available", "reason": "",
                         "base_rgb": np.asarray(rgb, dtype=float).tolist(),
+                        "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                         "route_id": _analysis_route_id,
                         "analysis_artifact_version": (
                             _sensitivity_context.artifact_version),
@@ -3177,9 +3175,10 @@ with tab1:
                         "rows": snapshot_rows,
                     }
             except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-                logging.error("sensitivity model resource drift: %s", exc)
+                reason = model_resource_drift_reason(exc)
+                logging.error("sensitivity model resource drift: %s", reason)
                 st.session_state.pop(_sensitivity_context.session_key, None)
-                st.error("灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_sensitivity_snapshot = False
             except EngineStateRestoreError as exc:
                 logging.error("sensitivity engine restore failed: %s", exc)
@@ -3193,10 +3192,11 @@ with tab1:
                     "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
                 }
             except Exception as exc:
-                if exception_has_model_resource_drift(exc):
-                    logging.error("sensitivity business error with model drift: %s", exc)
+                reason = model_resource_drift_reason(exc)
+                if reason:
+                    logging.error("sensitivity business error with model drift: %s (%s)", reason, exc)
                     st.session_state.pop(_sensitivity_context.session_key, None)
-                    st.error("灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                    st.error(f"灵敏度分析模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                     _store_sensitivity_snapshot = False
                 else:
                     logging.warning("sensitivity analysis failed: %s", exc)
@@ -3249,7 +3249,7 @@ with tab1:
                                 unsafe_allow_html=True)
                 st.caption(
                     f"固定模型路线：{_route_label}；快照 fingerprint={_sensitivity_context.fingerprint[:12]}…；"
-                    "色差为 CIEDE2000（ΔE00），未把单一数值当作通用感知阈值。"
+                    "色差由两条反射谱的 D65 未裁剪 XYZ 转 Lab 后计算 CIEDE2000（ΔE00）；色块为显示 sRGB。"
                 )
 
 # Tab 2: Inverse Design
@@ -3311,8 +3311,9 @@ with tab2:
     _previous_inverse_run = st.session_state.get("_inverse_run")
     _context_was_initialized = bool(
         st.session_state.get("_inverse_context_initialized", False))
-    if _previous_inverse_run is not None and invalidate_inverse_run(
-            _previous_inverse_run, _inverse_context) is None:
+    if _previous_inverse_run is not None and (
+            st.session_state.get("_inverse_colorimetry") != WEB_COLORIMETRY
+            or invalidate_inverse_run(_previous_inverse_run, _inverse_context) is None):
         _clear_inverse_results()
         st.session_state.pop("_inverse_run", None)
         st.info("搜索上下文已变化；旧候选、应用按钮与导出已失效并隐藏。")
@@ -3320,6 +3321,7 @@ with tab2:
         _clear_inverse_results()
         st.session_state.pop("_inverse_run", None)
     st.session_state._inverse_context_initialized = True
+    st.session_state["_inverse_colorimetry"] = WEB_COLORIMETRY
     _render_inverse_context(_inverse_context, _forward.provenance)
 
     _method_states = _inverse_method_states(
@@ -3650,7 +3652,6 @@ with tab2:
             except Exception as e: logging.warning(f"AI a-Si: {e}")
             # FP DBR (same pattern as FP cavity tab search)
             try:
-                from color_utils import spectrum_to_srgb, rgb_to_lab, delta_e2000
                 tl = rgb_to_lab(target_rgb_norm)
                 pol_te = polarization.startswith("TE")
                 best = None; best_de = 999
@@ -3658,7 +3659,7 @@ with tab2:
                 for wl in range(380, 785, 20):
                     for t in range(50, 605, 20):
                         wls, refl = fp_dielectric_spectrum(t, float(wl), 3, 5, angle, pol_te)
-                        rgb_c = spectrum_to_srgb(wls, refl)
+                        rgb_c = reflectance_color_d65(wls, refl)["srgb_display"]
                         de = delta_e2000(tl, rgb_to_lab(rgb_c))
                         if de < best_de: best_de = de; best = (de, t, wl, rgb_c)
                 if best:
@@ -3766,7 +3767,7 @@ with tab2:
                 for wl in wl_coarse:
                     for t in t_coarse:
                         wls, refl = _fp_spec(t, float(wl), 3, 5, angle, pol_te)
-                        rgb_c = spectrum_to_srgb(wls, refl)
+                        rgb_c = reflectance_color_d65(wls, refl)["srgb_display"]
                         de = delta_e2000(target_lab, rgb_to_lab(rgb_c))
                         results.append((de, float(wl), float(t), rgb_c))
                         count += 1
@@ -3784,7 +3785,7 @@ with tab2:
                             wl_f = max(380, min(780, wl_c + dw))
                             t_f = max(50, min(600, t_c + dt))
                             wls, refl = _fp_spec(t_f, wl_f, 3, 5, angle, pol_te)
-                            rgb_f = spectrum_to_srgb(wls, refl)
+                            rgb_f = reflectance_color_d65(wls, refl)["srgb_display"]
                             de = delta_e2000(target_lab, rgb_to_lab(rgb_f))
                             fine_results.append((de, wl_f, t_f, rgb_f))
 
@@ -4132,7 +4133,7 @@ with tab4:
                 _map_route, _map_model, _mapping_context.artifact_version,
                 geometry["d"], geometry["h"], geometry["p"],
                 _map_material, _map_substrate, _map_polarization, _map_angle,
-                _map_far_field, _map_na, _map_theta,
+                _map_far_field, _map_na, _map_theta, _point_guard=_guard_mapping_point,
             )
 
         _store_mapping_snapshot = True
@@ -4141,7 +4142,8 @@ with tab4:
                 analysis_engine_transaction(engine, st.session_state),
                 _bound_runtime_context(
                     _mapping_context.structure_type, _mapping_context.route_id,
-                    _mapping_context.material, _mapping_context.substrate),
+                    _mapping_context.material, _mapping_context.substrate,
+                    guard_points=True) as _guard_mapping_point,
             ):
                 _computed_cells = build_mapping_cells(
                     d_sample, h_sample, float(period),
@@ -4170,9 +4172,10 @@ with tab4:
                     "cells": _cell_payload,
                 }
         except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-            logging.error("mapping model resource drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            logging.error("mapping model resource drift: %s", reason)
             st.session_state.pop(_mapping_context.session_key, None)
-            st.error("D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+            st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
             _store_mapping_snapshot = False
         except EngineStateRestoreError as exc:
             logging.error("mapping engine restore failed: %s", exc)
@@ -4181,15 +4184,22 @@ with tab4:
             _store_mapping_snapshot = False
         except EngineStateMutationError as exc:
             logging.error("mapping engine mutation restored: %s", exc)
-            _mapping_payload = {
-                "status": "unavailable",
-                "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
-            }
-        except Exception as exc:
-            if exception_has_model_resource_drift(exc):
-                logging.error("mapping business error with model drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            if reason:
                 st.session_state.pop(_mapping_context.session_key, None)
-                st.error("D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
+                _store_mapping_snapshot = False
+            else:
+                _mapping_payload = {
+                    "status": "unavailable",
+                    "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
+                }
+        except Exception as exc:
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                logging.error("mapping business error with model drift: %s (%s)", reason, exc)
+                st.session_state.pop(_mapping_context.session_key, None)
+                st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_mapping_snapshot = False
             else:
                 logging.warning("mapping analysis failed: %s", exc)
@@ -4318,49 +4328,17 @@ with tab4:
         plt = _get_plt()
         fig, ax = plt.subplots(figsize=(6, 5.5))
 
-        # CIE 1931 spectrum locus (standard data, 81 pts 380-780nm step 5nm)
-        cie_xy = [
-            (0.1741,0.0050),(0.1740,0.0050),(0.1738,0.0049),(0.1736,0.0049),(0.1733,0.0048),
-            (0.1730,0.0048),(0.1726,0.0048),(0.1721,0.0048),(0.1714,0.0051),(0.1703,0.0058),
-            (0.1689,0.0069),(0.1669,0.0086),(0.1644,0.0109),(0.1611,0.0138),(0.1566,0.0177),
-            (0.1510,0.0227),(0.1440,0.0297),(0.1355,0.0399),(0.1241,0.0578),(0.1096,0.0868),
-            (0.0913,0.1327),(0.0687,0.2007),(0.0454,0.2950),(0.0235,0.4127),(0.0082,0.5384),
-            (0.0039,0.6548),(0.0139,0.7502),(0.0389,0.8120),(0.0743,0.8338),(0.1142,0.8262),
-            (0.1547,0.8059),(0.1929,0.7816),(0.2296,0.7543),(0.2658,0.7243),(0.3016,0.6923),
-            (0.3373,0.6589),(0.3731,0.6245),(0.4087,0.5896),(0.4441,0.5547),(0.4788,0.5202),
-            (0.5125,0.4866),(0.5448,0.4544),(0.5752,0.4242),(0.6029,0.3965),(0.6270,0.3725),
-            (0.6482,0.3514),(0.6658,0.3340),(0.6801,0.3197),(0.6915,0.3083),(0.7006,0.2993),
-            (0.7079,0.2920),(0.7140,0.2859),(0.7190,0.2809),(0.7230,0.2770),(0.7260,0.2740),
-            (0.7283,0.2717),(0.7300,0.2700),(0.7311,0.2689),(0.7320,0.2680),(0.7327,0.2673),
-            (0.7334,0.2666),(0.7340,0.2660),(0.7344,0.2656),(0.7346,0.2654),(0.7347,0.2653),
-            (0.7347,0.2653),(0.7347,0.2653),(0.7346,0.2654),(0.7344,0.2656),(0.7340,0.2660),
-            (0.7334,0.2666),(0.7327,0.2673),(0.7320,0.2680),(0.7311,0.2689),(0.7300,0.2700),
-            (0.7283,0.2717),(0.7260,0.2740),(0.7230,0.2770),(0.7190,0.2809),(0.7140,0.2859),
-            (0.7079,0.2920),(0.7006,0.2993),(0.6915,0.3083),(0.6801,0.3197),(0.6658,0.3340),
-            (0.6482,0.3514),(0.6270,0.3725),(0.6029,0.3965),(0.5752,0.4242),(0.5448,0.4544),
-            (0.5125,0.4866),(0.4788,0.5202),(0.4441,0.5547),(0.4087,0.5896),(0.3731,0.6245),
-            (0.3373,0.6589),(0.3016,0.6923),(0.2658,0.7243),(0.2296,0.7543),(0.1929,0.7816),
-            (0.1547,0.8059),(0.1142,0.8262),(0.0743,0.8338),(0.0389,0.8120),(0.0139,0.7502),
-            (0.0039,0.6548),(0.0082,0.5384),(0.0235,0.4127),(0.0454,0.2950),(0.0687,0.2007),
-            (0.0913,0.1327),(0.1096,0.0868),(0.1241,0.0578),(0.1355,0.0399),(0.1440,0.0297),
-            (0.1510,0.0227),(0.1566,0.0177),(0.1611,0.0138),(0.1644,0.0109),(0.1669,0.0086),
-            (0.1689,0.0069),(0.1703,0.0058),(0.1714,0.0051),(0.1721,0.0048),(0.1726,0.0048),
-            (0.1730,0.0048),(0.1733,0.0048),(0.1736,0.0049),(0.1738,0.0049),(0.1740,0.0050),
-        ]
-        cx = [p[0] for p in cie_xy]; cy = [p[1] for p in cie_xy]
-        # === CIE 1931 colour fill via ray-intersection from D65 white point ===
+        plot_data = build_cie_plot_data(_forward, _CIE_X, _CIE_Y, _CIE_Z)
+        cx, cy = plot_data.spectral_locus_xy.T
+        # Schematic colour fill inside the spectral locus and the line of purples.
         import matplotlib.path as mpath_mod
 
         @st.cache_data(show_spinner=False)
-        def _cie_colour_image():
-            n_half = len(cx) // 2
-            cx_h = np.array(cx[:n_half], dtype=np.float64)
-            cy_h = np.array(cy[:n_half], dtype=np.float64)
-            wl_h = np.linspace(380, 780, n_half)
+        def _cie_colour_image(cx_h, cy_h, wl_h, white_xy):
             cx_cl = np.append(cx_h, cx_h[0])
             cy_cl = np.append(cy_h, cy_h[0])
             lp = mpath_mod.Path(np.column_stack([cx_cl, cy_cl]))
-            wx, wy = 0.3333, 0.3333
+            wx, wy = white_xy
             res = 750
             gxv = np.linspace(0, 0.80, res)
             gyv = np.linspace(0, 0.90, res)
@@ -4393,7 +4371,7 @@ with tab4:
             dx /= dp; dy /= dp
             best_t = np.full(ni, np.inf)
             best_w = np.full(ni, 550.0)
-            for k in range(n_half - 1):
+            for k in range(len(wl_h) - 1):
                 x1, y1 = cx_h[k], cy_h[k]
                 x2, y2 = cx_h[k+1], cy_h[k+1]
                 det = dx*(y1-y2) - dy*(x1-x2)
@@ -4423,8 +4401,8 @@ with tab4:
                     if good_p.any():
                         gi = np.where(nohit)[0][good_p]
                         t_g = t_p[good_p]; s_g = s_p[good_p]
-                        r1, g1, b1 = _wl2rgb(380)
-                        r2, g2, b2 = _wl2rgb(700)
+                        r1, g1, b1 = _wl2rgb(wl_h[0])
+                        r2, g2, b2 = _wl2rgb(wl_h[-1])
                         for m in range(len(gi)):
                             rr = (1-s_g[m])*r1 + s_g[m]*r2
                             gg = (1-s_g[m])*g1 + s_g[m]*g2
@@ -4444,15 +4422,18 @@ with tab4:
                     b[iy[hi[m]],ix[hi[m]]] = pur[m]*bb+(1-pur[m])*0.98
             return np.stack([r, g, b], axis=-1), inside
 
-        rgb_img, ccmask = _cie_colour_image()
+        rgb_img, _ = _cie_colour_image(cx, cy, _CIE_WAVELENGTHS, D65_WHITE_XY)
         ax.imshow(rgb_img, extent=[0, 0.80, 0, 0.90], origin="lower", aspect="auto", zorder=0)
 
         # Locus outline
         ax.fill(cx, cy, color="#f0f0f0", alpha=0.15, zorder=1)
         ax.plot(cx, cy, "k-", linewidth=1.0, zorder=2)
 
-        # Purple line: straight line connecting 380nm and 700nm endpoints
+        # Line of purples closes the two ends of the plotted spectral locus.
         ax.plot([cx[0], cx[-1]], [cy[0], cy[-1]], "k-", linewidth=0.8, alpha=0.4, zorder=2)
+
+        ax.plot(*D65_WHITE_XY, "k+", ms=8, zorder=5, label="D65")
+        ax.annotate("D65", D65_WHITE_XY, xytext=(5, 5), textcoords="offset points")
 
         # sRGB gamut triangle (standard coordinates)
         sR, sG, sB = (0.640, 0.330), (0.300, 0.600), (0.150, 0.060)
@@ -4473,10 +4454,10 @@ with tab4:
             620: ("620 nm", 18, 14),
             700: ("700 nm", 18, -22),
         }
+        locus_by_wavelength = dict(zip(_CIE_WAVELENGTHS, plot_data.spectral_locus_xy))
         for wl_nm, (label, dx, dy) in wl_labels.items():
-            idx = int((wl_nm - 380) / 5)
-            if 0 <= idx < len(cie_xy):
-                px, py = cie_xy[idx]
+            if wl_nm in locus_by_wavelength:
+                px, py = locus_by_wavelength[wl_nm]
                 ax.annotate(label, (px, py), textcoords="offset points",
                            xytext=(dx, dy), fontsize=7, color="#444",
                            ha="center", va="center", zorder=5,
@@ -4485,17 +4466,15 @@ with tab4:
         # Derive the current point from the same validated ForwardResult used by
         # the preview, spectrum plot, and CSV export.
         try:
-            if _forward.spectrum_available:
-                _xyz = spectrum_to_xyz_d65(_forward.reflectance, _forward.wavelengths_nm)
-                _xy = xyz_to_xy(_xyz)
-                px, py = float(_xy[0]), float(_xy[1])
-                if np.isfinite(px) and np.isfinite(py):
-                    ax.plot(px, py, "o", color="#FF1744", markersize=9, markeredgecolor="white", markeredgewidth=1.2, zorder=6)
-                    ax.annotate(f"({px:.3f}, {py:.3f})", (px, py),
-                               textcoords="offset points", xytext=(10, 10),
-                               fontsize=8, color="#333", zorder=6)
+            if plot_data.current.available:
+                px, py = plot_data.current.xy
+                ax.plot(px, py, "o", color="#FF1744", markersize=9,
+                        markeredgecolor="white", markeredgewidth=1.2, zorder=6)
+                ax.annotate(f"({px:.3f}, {py:.3f})", (px, py),
+                            textcoords="offset points", xytext=(10, 10),
+                            fontsize=8, color="#FF1744", fontweight="bold")
             else:
-                st.caption(f"当前路由没有可用光谱，无法标注色度点：{_forward.error}")
+                st.caption(f"当前路线无法标注色度点：{plot_data.current.reason}")
         except Exception as e:
             st.caption(f"色度点计算失败：{e}")
 
@@ -4509,7 +4488,7 @@ with tab4:
         fig.tight_layout()
         st.pyplot(fig)
         plt.close(fig)
-        st.caption("灰色区域: CIE 1931 色度图马蹄轨迹 | 虚线三角: sRGB 色域 | 红点: 当前预测色坐标 | 波长标注: 单色光位置")
+        st.caption("背景颜色仅作示意｜虚线三角为 sRGB 色域｜红点为当前反射谱的 D65 色度｜波长标注为单色光位置")
     except Exception as e:
         st.caption(f"色度图渲染失败: {e}")
 
@@ -4568,7 +4547,7 @@ with tab5:
                 srgb_primaries_xy[:, 0], srgb_primaries_xy[:, 1],
                 "k--", lw=0.8, alpha=0.5, label="sRGB 色域",
             )
-            ax_cie.plot(0.3127, 0.3290, "k+", ms=8, alpha=0.5, label="D65")
+            ax_cie.plot(*D65_WHITE_XY, "k+", ms=8, alpha=0.5, label="D65")
             if _cie_plot.current.available:
                 xy = _cie_plot.current.xy
                 ax_cie.plot(
@@ -4609,6 +4588,7 @@ with tab5:
         P = np.arange(220, 580, 40, dtype=np.float32)
         pol_TE = True
         xy_list = []
+        failed_samples = 0
         # Process in batches to avoid OOM
         for d in D:
             d_batch = []; h_batch = []; p_batch = []
@@ -4628,49 +4608,56 @@ with tab5:
             spec = _tm.batch_lorentzian_spectrum(d_t, h_t, p_t,
                 _tm.torch.zeros(len(d_batch)), pol_TE,
                 material=material, substrate=substrate)
-            rgb = _tm.batch_spectrum_to_rgb(spec).numpy()
-            for r in rgb:
-                r = np.clip(r, 0, 1)
-                xy_list.append(rgb_to_xy(r))
-        return np.array(xy_list) if xy_list else np.zeros((0, 2))
+            spectra = spec.detach().cpu().numpy()
+            finite = np.isfinite(spectra).all(axis=1)
+            color = reflectance_color_d65(_CIE_WAVELENGTHS, spectra[finite])
+            xy = xyz_to_spectral_xy(color["xyz"])
+            valid = np.isfinite(xy).all(axis=1)
+            xy_list.extend(xy[valid])
+            failed_samples += len(spectra) - int(valid.sum())
+        return GamutSamples(np.asarray(xy_list, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
     def _fp_dbr_gamut_points():
         """Sample the dielectric-mirror FP-TMM route."""
         from fp_cavity import fp_dielectric_spectrum
-        from color_utils import spectrum_to_srgb as _g2s, rgb_to_xy as _g2xy
         pts = []
         failed_samples = 0
         for t in range(50, 601, 10):
             for wl_c in range(380, 781, 10):
                 try:
                     wls, refl = fp_dielectric_spectrum(t, float(wl_c), 3, 5, 0.0, True)
-                    rgb = _g2s(wls, np.clip(refl, 0, None))
-                    pts.append(_g2xy(rgb))
+                    xy = xyz_to_spectral_xy(reflectance_color_d65(wls, refl)["xyz"])
+                    if np.isfinite(xy).all():
+                        pts.append(xy)
+                    else:
+                        failed_samples += 1
                 except Exception:
                     failed_samples += 1
-        return GamutSamples(np.asarray(pts, dtype=float), failed_samples)
+        return GamutSamples(np.asarray(pts, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
     def _fp_ag_gamut_points():
         """Sample the Ag-mirror FP-TMM route."""
         from fp_cavity import fp_cavity_spectrum
-        from color_utils import spectrum_to_srgb as _g2s, rgb_to_xy as _g2xy
         pts = []
         failed_samples = 0
         for t in range(50, 601, 10):
             for angle in range(0, 81, 10):
                 try:
                     wls, refl = fp_cavity_spectrum(t, float(angle), True)
-                    rgb = _g2s(wls, np.clip(refl, 0, None))
-                    pts.append(_g2xy(rgb))
+                    xy = xyz_to_spectral_xy(reflectance_color_d65(wls, refl)["xyz"])
+                    if np.isfinite(xy).all():
+                        pts.append(xy)
+                    else:
+                        failed_samples += 1
                 except Exception:
                     failed_samples += 1
-        return GamutSamples(np.asarray(pts, dtype=float), failed_samples)
+        return GamutSamples(np.asarray(pts, dtype=float).reshape(-1, 2), failed_samples)
 
     show_gamut = st.checkbox(
         "显示模型路线色域对比图", value=False,
-        help=("仅比较 Lorentz/Fano analytical approximation 与 FP-TMM 的采样结果；"
+        help=("仅比较 Lorentz/Fano analytical approximation 与 FP-TMM 的反射谱 D65 色度采样结果；"
               "不是直接 RCWA、代理模型精度或实验色域。"),
     )
     if show_gamut:
@@ -4711,7 +4698,7 @@ with tab5:
         srgb_primaries_xy = plot_base.srgb_triangle_xy
         ax_g.plot(x_xy, y_xy, "k-", lw=1.0, alpha=0.7)
         ax_g.fill(x_xy, y_xy, alpha=0.04, color="gray")
-        ax_g.plot(0.3127, 0.3290, "k+", ms=8, label="D65")
+        ax_g.plot(*D65_WHITE_XY, "k+", ms=8, label="D65")
         ax_g.plot(srgb_primaries_xy[:, 0], srgb_primaries_xy[:, 1],
                   "k--", lw=1.0, alpha=0.7, label="sRGB 色域")
 
@@ -4747,7 +4734,6 @@ with tab5:
         """Benchmark only locally eligible methods against one fixed target."""
         import time
         from fp_cavity import fp_cavity_spectrum
-        from color_utils import spectrum_to_srgb, delta_e2000, rgb_to_lab
         target_rgb = np.array([122, 79, 34], dtype=float) / 255.0  # #7A4F22
         target_lab = rgb_to_lab(target_rgb)
         mat = "TiO2 (anatase)"
@@ -4907,13 +4893,13 @@ with tab5:
             best_fp = None
             for t_nm in range(50, 601, 20):
                 wls, refl = fp_cavity_spectrum(t_nm, 0.0, True)
-                rgb_fp = spectrum_to_srgb(wls, np.clip(refl, 0, None))
+                rgb_fp = reflectance_color_d65(wls, refl)["srgb_display"]
                 de_fp = delta_e2000(target_lab, rgb_to_lab(rgb_fp))
                 if best_fp is None or de_fp < best_fp[0]:
                     best_fp = (de_fp, rgb_fp)
             if best_fp is not None:
                 candidates.append(best_fp)
-                contributors.append("FP-Ag TMM coarse scan")
+                contributors.append("FP-Ag TMM coarse scan (D65 display sRGB)")
             if len(contributors) < 2 or not candidates:
                 rows.append(BenchmarkRow.unavailable(
                     "compare", "跨结构候选比较", route="本地可用代理 + FP-TMM",
@@ -4947,17 +4933,22 @@ with tab5:
     with st.expander("⏱ 当前已注册方法的耗时与候选色差", expanded=False):
         st.caption(
             "只有当次实际运行成功并返回有限 sRGB 的方法才会报告耗时和 ΔE00；"
-            "未运行、缺模型和异常行只显示状态，不进入柱图。"
+            "FP 候选使用 D65 显示色；所有方法统一以显示 sRGB 转 Lab 计算相对目标色差。未运行、缺模型和异常行只显示状态，不进入柱图。"
         )
         run_bench = st.button("▶ 运行当前可用方法基准", use_container_width=True)
         if run_bench or "_bench_cache" in st.session_state:
             if run_bench:
                 with st.spinner("正在运行当前可用的本地方法..."):
                     st.session_state["_bench_cache"] = _benchmark_methods()
-            cached_benchmark_rows = st.session_state.get("_bench_cache")
+                    st.session_state["_bench_colorimetry"] = WEB_COLORIMETRY
+            cached_benchmark_rows = (
+                st.session_state.get("_bench_cache")
+                if st.session_state.get("_bench_colorimetry") == WEB_COLORIMETRY else None
+            )
             benchmark_rows = validate_benchmark_cache(cached_benchmark_rows)
             if benchmark_rows is None:
                 st.session_state.pop("_bench_cache", None)
+                st.session_state.pop("_bench_colorimetry", None)
                 st.warning("旧基准缓存已失效，请重新运行")
             elif not benchmark_rows:
                 st.info("本次基准没有返回结果，请重新运行。")
@@ -5136,7 +5127,7 @@ with tab5:
         st.caption(
             f"{_difference_contract.pair_evidence_text(material, substrate)}"
             f"{_difference_contract.boundary_text}"
-            "指标仅为两条模型路线输出经同一 color_utils 色度管线得到的模型间 CIEDE2000 差异；"
+            "指标为两条输出反射谱的 D65 未裁剪 XYZ 转 Lab 后计算的 CIEDE2000 差异；"
             "不是 RCWA 精度、实验误差或人眼感知阈值。"
         )
     if _difference_unavailable_reason:
@@ -5256,6 +5247,7 @@ with tab5:
             }
             if _difference_result.available:
                 _difference_payload.update({
+                    "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                     "delta_e2000": list(_difference_result.delta_e2000),
                     "fano_rgb": [list(row) for row in _difference_result.fano_rgb],
                     "generic_rgb": [list(row) for row in _difference_result.generic_rgb],
@@ -5440,45 +5432,46 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
         def _scan_at_angle(angle_deg):
             a = float(angle_deg)
             try:
-                if _scan_is_fp:
-                    if _scan_is_dbr:
-                        aw, ar = fp_dielectric_spectrum(
-                            _scan_geometry["T_nm"], _scan_geometry["center_wavelength_nm"],
-                            3, 5, a, _scan_polarization.startswith("TE"))
-                    else:
-                        aw, ar = fp_cavity_spectrum(
-                            _scan_geometry["T_nm"], a, _scan_polarization.startswith("TE"))
-                    return _forward_result(aw, ar, {})
-                if _scan_is_dual:
-                    if _scan_use_dual_ml:
-                        spec = ml_module.predict_dual_spectrum(
+                with _guard_angle_point():
+                    if _scan_is_fp:
+                        if _scan_is_dbr:
+                            aw, ar = fp_dielectric_spectrum(
+                                _scan_geometry["T_nm"], _scan_geometry["center_wavelength_nm"],
+                                3, 5, a, _scan_polarization.startswith("TE"))
+                        else:
+                            aw, ar = fp_cavity_spectrum(
+                                _scan_geometry["T_nm"], a, _scan_polarization.startswith("TE"))
+                        return _forward_result(aw, ar, {})
+                    if _scan_is_dual:
+                        if _scan_use_dual_ml:
+                            spec = ml_module.predict_dual_spectrum(
+                                _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
+                                _scan_geometry["D2_nm"], _scan_geometry["H2_nm"],
+                                _scan_geometry["P_nm"], a, _scan_polarization,
+                                _scan_material, _scan_substrate)
+                            return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
+                        aw, ar = _cached_physical_forward(
                             _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
-                            _scan_geometry["D2_nm"], _scan_geometry["H2_nm"],
+                            _scan_geometry["P_nm"], _scan_material, _scan_substrate,
+                            _scan_polarization, a, _scan_geometry["D2_nm"],
+                            _scan_geometry["H2_nm"], True, _scan_far_field,
+                            _scan_na, _scan_theta)
+                        return _forward_result(aw, ar, {})
+                    if _scan_use_generic:
+                        spec = ml_module.predict_generic_spectrum(
+                            _scan_geometry["D_nm"], _scan_geometry["H_nm"],
                             _scan_geometry["P_nm"], a, _scan_polarization,
                             _scan_material, _scan_substrate)
                         return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
                     aw, ar = _cached_physical_forward(
-                        _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
-                        _scan_geometry["P_nm"], _scan_material, _scan_substrate,
-                        _scan_polarization, a, _scan_geometry["D2_nm"],
-                        _scan_geometry["H2_nm"], True, _scan_far_field,
-                        _scan_na, _scan_theta)
-                    return _forward_result(aw, ar, {})
-                if _scan_use_generic:
-                    spec = ml_module.predict_generic_spectrum(
                         _scan_geometry["D_nm"], _scan_geometry["H_nm"],
-                        _scan_geometry["P_nm"], a, _scan_polarization,
-                        _scan_material, _scan_substrate)
-                    return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
-                aw, ar = _cached_physical_forward(
-                    _scan_geometry["D_nm"], _scan_geometry["H_nm"],
-                    _scan_geometry["P_nm"], _scan_material, _scan_substrate,
-                    _scan_polarization, a, 0.0, 0.0, False,
-                    _scan_far_field, _scan_na, _scan_theta)
-                return _forward_result(aw, ar, {})
-            except (ModelResourceDriftError, ModelResourceUnavailable):
-                raise
+                        _scan_geometry["P_nm"], _scan_material, _scan_substrate,
+                        _scan_polarization, a, 0.0, 0.0, False,
+                        _scan_far_field, _scan_na, _scan_theta)
+                    return _forward_result(aw, ar, {})
             except Exception as exc:
+                if exception_has_model_resource_drift(exc):
+                    raise
                 logging.debug("angle scan at %s failed: %s", a, exc)
                 return None
 
@@ -5488,7 +5481,8 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 analysis_engine_transaction(engine, st.session_state),
                 _bound_runtime_context(
                     _angle_context.structure_type, _angle_context.route_id,
-                    _angle_context.material, _angle_context.substrate),
+                    _angle_context.material, _angle_context.substrate,
+                    guard_points=True) as _guard_angle_point,
             ):
                 _angle_route = FrozenSpectrumRoute(
                     scan_route_target, scan_route_target,
@@ -5517,9 +5511,10 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 _angle_payload["model_artifact_version"] = (
                     _analysis_model_artifact_version(_angle_context))
         except (ModelResourceDriftError, ModelResourceUnavailable) as exc:
-            logging.error("angle scan model resource drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            logging.error("angle scan model resource drift: %s", reason)
             st.session_state.pop(_angle_context.session_key, None)
-            st.error("角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+            st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
             _store_angle_snapshot = False
         except EngineStateRestoreError as exc:
             logging.error("angle scan engine restore failed: %s", exc)
@@ -5528,15 +5523,22 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
             _store_angle_snapshot = False
         except EngineStateMutationError as exc:
             logging.error("angle scan engine mutation restored: %s", exc)
-            _angle_payload = {
-                "status": "unavailable",
-                "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
-            }
-        except Exception as exc:
-            if exception_has_model_resource_drift(exc):
-                logging.error("angle business error with model drift: %s", exc)
+            reason = model_resource_drift_reason(exc)
+            if reason:
                 st.session_state.pop(_angle_context.session_key, None)
-                st.error("角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。")
+                st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
+                _store_angle_snapshot = False
+            else:
+                _angle_payload = {
+                    "status": "unavailable",
+                    "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
+                }
+        except Exception as exc:
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                logging.error("angle business error with model drift: %s (%s)", reason, exc)
+                st.session_state.pop(_angle_context.session_key, None)
+                st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
                 _store_angle_snapshot = False
             else:
                 logging.warning("angle scan analysis failed: %s", exc)
@@ -5652,7 +5654,7 @@ try:
     if _forward.spectrum_available:
         swatch_size = 100
         swatch = np.ones((swatch_size, swatch_size, 3), dtype=np.uint8)
-        r255, g255, b255 = int(rgb[0]*255), int(rgb[1]*255), int(rgb[2]*255)
+        r255, g255, b255 = rgb_255(_forward.rgb)
         swatch[:,:,0] = r255; swatch[:,:,1] = g255; swatch[:,:,2] = b255
         img = Image.fromarray(swatch)
         buf = io.BytesIO()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import threading
 from typing import Any, Callable, Mapping, Sequence
 
@@ -12,26 +13,30 @@ class ModelResourceUnavailable(RuntimeError):
 
 
 class ModelResourceDriftError(ModelResourceUnavailable):
-    """Raised after a bound operation when its disk identity changed."""
+    """Raised when a bound operation detects a session or disk identity change."""
 
 
 _DRIFT_NOTE_MARKER = "model resource changed during bound operation:"
 
 
-def exception_has_model_resource_drift(exc: BaseException) -> bool:
-    """Recognize drift even when a business exception remains primary."""
+def model_resource_drift_reason(exc: BaseException) -> str:
+    """Read resource identity evidence from an exception and its chain."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, ModelResourceUnavailable):
-            return True
-        if any(
-                _DRIFT_NOTE_MARKER in str(note)
-                for note in getattr(current, "__notes__", ())):
-            return True
+            return str(current).removeprefix(_DRIFT_NOTE_MARKER).strip() or type(current).__name__
+        for note in getattr(current, "__notes__", ()) or ():
+            if isinstance(note, str) and note.startswith(_DRIFT_NOTE_MARKER):
+                return note.removeprefix(_DRIFT_NOTE_MARKER).strip() or _DRIFT_NOTE_MARKER
         current = current.__cause__ or current.__context__
-    return False
+    return ""
+
+
+def exception_has_model_resource_drift(exc: BaseException) -> bool:
+    """Recognize drift even when a business exception remains primary."""
+    return bool(model_resource_drift_reason(exc))
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,56 @@ def validate_bound_resource(
     return ""
 
 
+def _session_drift_reason(
+    resource: BoundModelResource, current_sessions: Callable[[], Sequence[object]],
+) -> str:
+    try:
+        active = tuple(current_sessions())
+        if (len(active) != len(resource.session_refs)
+                or any(actual is not bound for actual, bound in zip(active, resource.session_refs))):
+            return "runtime sessions changed during bound operation"
+    except BaseException as exc:
+        return f"runtime session post-check failed: {type(exc).__name__}"
+    return ""
+
+
+def _report_drift(reason: str, operation_error: BaseException | None) -> None:
+    if not reason:
+        return
+    note = f"{_DRIFT_NOTE_MARKER} {reason}"
+    if operation_error is None:
+        raise ModelResourceDriftError(note)
+    try:
+        notes = getattr(operation_error, "__notes__", None)
+        if note in (notes or ()):
+            return
+        add_note = getattr(operation_error, "add_note", None)
+        if callable(add_note):
+            if notes is None and hasattr(operation_error, "__notes__"):
+                operation_error.__notes__ = []
+            add_note(note)
+        else:
+            operation_error.__notes__ = [*(notes or ()), note]
+    except (AttributeError, TypeError):
+        pass
+
+
+@contextmanager
+def _bound_session_point(
+    resource: BoundModelResource, current_sessions: Callable[[], Sequence[object]],
+):
+    """Check a point while the enclosing binding holds the resource lock."""
+    _report_drift(_session_drift_reason(resource, current_sessions), None)
+    operation_error = None
+    try:
+        yield
+    except BaseException as exc:
+        operation_error = exc
+        raise
+    finally:
+        _report_drift(_session_drift_reason(resource, current_sessions), operation_error)
+
+
 @contextmanager
 def bound_model_context(
     resource: BoundModelResource,
@@ -122,8 +177,10 @@ def bound_model_context(
     current_identity: Callable[[], Any],
     current_sessions: Callable[[], Sequence[object]],
     expected_context_key: str,
+    *,
+    guard_points: bool = False,
 ):
-    """Serialize one bound operation, install exact refs, and always restore globals."""
+    """Install exact refs and optionally yield a point guard valid within this context."""
     with _RESOURCE_LOCK:
         before = current_identity()
         issue = validate_bound_resource(
@@ -138,7 +195,6 @@ def bound_model_context(
             name: getattr(module, name) for name in install_globals
         }
         operation_error: BaseException | None = None
-        post_session_issue = ""
         try:
             for name, value in install_globals.items():
                 setattr(module, name, value)
@@ -150,23 +206,12 @@ def bound_model_context(
             ):
                 raise ModelResourceUnavailable(
                     "installed runtime sessions differ from the bound resource")
-            yield resource
+            yield partial(_bound_session_point, resource, current_sessions) if guard_points else resource
         except BaseException as exc:
             operation_error = exc
             raise
         finally:
-            try:
-                active_after = tuple(current_sessions())
-                if (
-                    len(active_after) != len(resource.session_refs)
-                    or any(actual is not bound for actual, bound in zip(
-                        active_after, resource.session_refs))
-                ):
-                    post_session_issue = (
-                        "runtime sessions changed during bound operation")
-            except BaseException as exc:
-                post_session_issue = (
-                    f"runtime session post-check failed: {type(exc).__name__}")
+            post_session_issue = _session_drift_reason(resource, current_sessions)
             for name, value in originals.items():
                 setattr(module, name, value)
             try:
@@ -180,16 +225,7 @@ def bound_model_context(
             except BaseException as exc:
                 post_issue = (
                     f"runtime identity post-check failed: {type(exc).__name__}")
-            drift_reason = post_session_issue or post_issue
-            if drift_reason:
-                drift = ModelResourceDriftError(
-                    f"{_DRIFT_NOTE_MARKER} {drift_reason}")
-                if operation_error is None:
-                    raise drift
-                try:
-                    operation_error.add_note(str(drift))
-                except (AttributeError, TypeError):
-                    pass
+            _report_drift(post_session_issue or post_issue, operation_error)
 
 
 def _reset_resource_registry_for_tests() -> None:

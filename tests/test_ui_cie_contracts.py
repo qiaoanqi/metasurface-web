@@ -71,6 +71,104 @@ def test_available_point_comes_from_the_canonical_spectrum():
     assert np.array_equal(point.rgb, forward.rgb)
 
 
+def test_d65_against_independent_cie_tables():
+    from color_utils import delta_e2000, rgb_255, rgb_to_xy
+    from ui_forward_routes import reflectance_color_d65, xyz_to_spectral_xy
+
+    # CIE D65 (10.25039/CIE.DS.hjfjmt59) and 2° CMFs
+    # (10.25039/CIE.DS.xvudnb9b), sampled at 5 nm with scalar trapezoids.
+    # The repository CMFs differ by at most 6e-5, 4e-7 and 1e-7 in X/Y/Z.
+    # Limits cover the resulting fixture differences: 3.18e-6 XYZ,
+    # 7.16e-7 xy and 7.21e-5 Lab for the cases asserted below.
+    wl = np.arange(380, 781, 5)
+    rows = np.array([np.ones_like(wl), wl == 480, np.isin(wl, [480, 580])], dtype=float)
+    colors = reflectance_color_d65(wl, rows)
+    np.testing.assert_allclose(colors["xyz"][0], [0.9504135247229524, 1.0, 1.0887250342690895],
+                               rtol=0, atol=4e-6)
+    np.testing.assert_allclose(colors["xyz"][1], [0.005245857264414, 0.007625251745073, 0.044590340732862],
+                               rtol=0, atol=5e-9)
+    xy = xyz_to_spectral_xy(colors["xyz"])
+    np.testing.assert_allclose(xy, [[0.312724644261750, 0.329040608247772],
+                                   [0.091293507002271, 0.132702042486990],
+                                   [0.337735926838634, 0.339764429199174]], rtol=0, atol=8e-7)
+    np.testing.assert_allclose(colors["lab"][1], [6.887861659651527, -8.198579341067852, -29.47810243202496],
+                               rtol=0, atol=8e-5)
+    assert delta_e2000(colors["lab"][0], [100, 0, 0]) < 1e-10
+    assert rgb_255(colors["srgb_display"][0]) == (255, 255, 255)
+    assert xy[1, 0] < 0.10
+    assert rgb_to_xy(colors["srgb_display"][1])[0] >= 0.15
+
+
+def test_forward_fine_grid_white_gray_and_black():
+    from ui_forward_routes import reflectance_color_d65
+
+    wl = np.arange(380, 781)
+    reflectance = np.ones_like(wl, dtype=float)
+    fine = normalize_forward_result(wl, reflectance, {})
+    coarse = normalize_forward_result(wl[::5], reflectance[::5], {})
+    np.testing.assert_array_equal(fine.wavelengths_nm, wl)
+    np.testing.assert_array_equal(fine.reflectance, reflectance)
+    np.testing.assert_array_equal(fine.rgb, coarse.rgb)
+    assert current_cie_point(fine).xy == current_cie_point(coarse).xy
+    gray, black, high = reflectance_color_d65(wl, np.array(
+        [0.18 * reflectance, -reflectance, 1.2 * reflectance]))["xyz"]
+    np.testing.assert_allclose(gray, 0.18 * fine.xyz, rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(black, np.zeros(3))
+    assert high[1] > 1.0
+    np.testing.assert_allclose(
+        reflectance_color_d65(wl, 0.18 * reflectance)["lab"], [49.49610761011958, 0, 0], atol=1e-10)
+    black_forward = normalize_forward_result(wl, 0 * reflectance, {})
+    assert black_forward.spectrum_available
+    np.testing.assert_array_equal(black_forward.rgb, np.zeros(3))
+    assert current_cie_point(black_forward).xy is None
+
+
+def test_forward_d65_rejects_invalid_grid_and_shape():
+    import pytest
+    from ui_forward_routes import reflectance_color_d65
+
+    wl = np.arange(380, 781, 5)
+    r = np.ones_like(wl, dtype=float)
+    for axis, samples in [
+        (wl[::-1], r), (np.r_[wl[:2], wl[1:-1]], r), (wl + 1, r), (wl[:-1], r),
+        (wl, r[:, None]), (wl, np.where(wl == 480, np.nan, r)), (wl + np.inf, r),
+    ]:
+        with pytest.raises(ValueError):
+            reflectance_color_d65(axis, samples)
+        assert not normalize_forward_result(axis, samples, {}).spectrum_available
+
+
+def test_model_difference_compares_spectral_lab_in_batch_order():
+    from types import SimpleNamespace
+    import pytest
+    from color_utils import delta_e2000
+    from ui_model_difference_contracts import GENERIC_ONNX_ROUTE, evaluate_fano_vs_generic
+    from ui_forward_routes import reflectance_color_d65
+
+    wl = np.arange(380, 781, 5)
+    first = (wl == 480).astype(float)
+    second = first + (wl == 580)
+    geometry = np.array([[160, 260, 400], [180, 300, 420]])
+    calls = []
+
+    def predict(values, **_kwargs):
+        calls.append(values.copy())
+        return np.array([second, second])
+
+    evaluator = SimpleNamespace(contract=GENERIC_ONNX_ROUTE, predict_spectra=predict)
+    fano = np.array([first, second])
+    result = evaluate_fano_vs_generic(
+        evaluator, geometry, fano, material="TiO2 (anatase)", substrate="SiO2 (fused silica)",
+        polarization="TE (s-pol)", angle_deg=0,
+    )
+    assert result.available
+    assert len(calls) == 1
+    np.testing.assert_array_equal(calls[0], geometry)
+    expected = delta_e2000([6.88786166, -8.19857934, -29.47810243], [25.87907296, 2.72016111, 3.22684688])
+    assert result.delta_e2000 == pytest.approx([expected, 0], abs=2e-4)
+    np.testing.assert_allclose(result.fano_rgb, reflectance_color_d65(wl, fano)["srgb_display"])
+
+
 def test_fp_dbr_and_ag_captions_use_only_canonical_provenance():
     dbr = forward_provenance_caption(_provenance(
         material="TiO2 (cavity layer)",
