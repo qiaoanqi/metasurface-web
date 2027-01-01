@@ -1,5 +1,8 @@
 name: Competition web verification
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -18,16 +21,35 @@ jobs:
       - run: ruff check
       - run: python scripts/audit_ui_architecture.py
       - run: python scripts/verify_ui_release.py --root .
+      # Run pure web/UI/contract/supervisor tests without pulling research solver
+      # dependencies (grcwa). test_science_web_v2.py and the AppTest smoke check
+      # run in web-bundle with grcwa and restored assets.
       - run: >-
           pytest -q
           --ignore=tests/test_app_interactions.py
           --ignore=tests/test_science_web_v2.py
+          --ignore=tests/test_activate_replacement_pool.py
+          --ignore=tests/test_circular_control_v1.py
+          --ignore=tests/test_cross_solver_v2.py
+          --ignore=tests/test_cross_solver_validation.py
+          --ignore=tests/test_geometry_split_v1.py
+          --ignore=tests/test_joint_convergence.py
+          --ignore=tests/test_joint_convergence_v1_1.py
+          --ignore=tests/test_joint_convergence_v2.py
           --ignore=tests/test_multifidelity_preregistration_recovery_v1.py
+          --ignore=tests/test_reference_budget_v2_audit_recovery.py
+          --ignore=tests/test_reference_budget_v2_retry.py
           --ignore=tests/test_reference_budget_v4_memory_recovery.py
+          --ignore=tests/test_reference_budget_v4_memory_recovery_v2.py
           --ignore=tests/test_reference_budget_v4_probe.py
           --ignore=tests/test_reference_holdout.py
+          --ignore=tests/test_reference_holdout_launcher.py
+          --ignore=tests/test_reference_resolution_audit.py
+          --ignore=tests/test_reference_resolution_budget_v2.py
           --ignore=tests/test_reference_resolution_budget_v4.py
           --ignore=tests/test_reference_resolution_budget_v4_audit_recovery.py
+          --ignore=tests/test_reference_resolution_escalation.py
+          --ignore=tests/test_replacement_pool_runner.py
 
   web-bundle:
     runs-on: ubuntu-latest
