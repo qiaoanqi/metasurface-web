@@ -17,7 +17,7 @@ import ml_module
 import ui_model_difference_contracts as model_difference_contracts
 from ui_fdtd_asset import resolve_fdtd_evidence
 from ui_cie_contracts import (
-    GamutSamples, build_cie_plot_data, evaluate_gamut, forward_provenance_caption,
+    D65_WHITE_XY, GamutSamples, build_cie_plot_data, evaluate_gamut, forward_provenance_caption,
 )
 from ui_engine_session import (
     ENGINE_LIBRARY_KEY, ENGINE_SESSION_KEY,
@@ -4322,49 +4322,17 @@ with tab4:
         plt = _get_plt()
         fig, ax = plt.subplots(figsize=(6, 5.5))
 
-        # CIE 1931 spectrum locus (standard data, 81 pts 380-780nm step 5nm)
-        cie_xy = [
-            (0.1741,0.0050),(0.1740,0.0050),(0.1738,0.0049),(0.1736,0.0049),(0.1733,0.0048),
-            (0.1730,0.0048),(0.1726,0.0048),(0.1721,0.0048),(0.1714,0.0051),(0.1703,0.0058),
-            (0.1689,0.0069),(0.1669,0.0086),(0.1644,0.0109),(0.1611,0.0138),(0.1566,0.0177),
-            (0.1510,0.0227),(0.1440,0.0297),(0.1355,0.0399),(0.1241,0.0578),(0.1096,0.0868),
-            (0.0913,0.1327),(0.0687,0.2007),(0.0454,0.2950),(0.0235,0.4127),(0.0082,0.5384),
-            (0.0039,0.6548),(0.0139,0.7502),(0.0389,0.8120),(0.0743,0.8338),(0.1142,0.8262),
-            (0.1547,0.8059),(0.1929,0.7816),(0.2296,0.7543),(0.2658,0.7243),(0.3016,0.6923),
-            (0.3373,0.6589),(0.3731,0.6245),(0.4087,0.5896),(0.4441,0.5547),(0.4788,0.5202),
-            (0.5125,0.4866),(0.5448,0.4544),(0.5752,0.4242),(0.6029,0.3965),(0.6270,0.3725),
-            (0.6482,0.3514),(0.6658,0.3340),(0.6801,0.3197),(0.6915,0.3083),(0.7006,0.2993),
-            (0.7079,0.2920),(0.7140,0.2859),(0.7190,0.2809),(0.7230,0.2770),(0.7260,0.2740),
-            (0.7283,0.2717),(0.7300,0.2700),(0.7311,0.2689),(0.7320,0.2680),(0.7327,0.2673),
-            (0.7334,0.2666),(0.7340,0.2660),(0.7344,0.2656),(0.7346,0.2654),(0.7347,0.2653),
-            (0.7347,0.2653),(0.7347,0.2653),(0.7346,0.2654),(0.7344,0.2656),(0.7340,0.2660),
-            (0.7334,0.2666),(0.7327,0.2673),(0.7320,0.2680),(0.7311,0.2689),(0.7300,0.2700),
-            (0.7283,0.2717),(0.7260,0.2740),(0.7230,0.2770),(0.7190,0.2809),(0.7140,0.2859),
-            (0.7079,0.2920),(0.7006,0.2993),(0.6915,0.3083),(0.6801,0.3197),(0.6658,0.3340),
-            (0.6482,0.3514),(0.6270,0.3725),(0.6029,0.3965),(0.5752,0.4242),(0.5448,0.4544),
-            (0.5125,0.4866),(0.4788,0.5202),(0.4441,0.5547),(0.4087,0.5896),(0.3731,0.6245),
-            (0.3373,0.6589),(0.3016,0.6923),(0.2658,0.7243),(0.2296,0.7543),(0.1929,0.7816),
-            (0.1547,0.8059),(0.1142,0.8262),(0.0743,0.8338),(0.0389,0.8120),(0.0139,0.7502),
-            (0.0039,0.6548),(0.0082,0.5384),(0.0235,0.4127),(0.0454,0.2950),(0.0687,0.2007),
-            (0.0913,0.1327),(0.1096,0.0868),(0.1241,0.0578),(0.1355,0.0399),(0.1440,0.0297),
-            (0.1510,0.0227),(0.1566,0.0177),(0.1611,0.0138),(0.1644,0.0109),(0.1669,0.0086),
-            (0.1689,0.0069),(0.1703,0.0058),(0.1714,0.0051),(0.1721,0.0048),(0.1726,0.0048),
-            (0.1730,0.0048),(0.1733,0.0048),(0.1736,0.0049),(0.1738,0.0049),(0.1740,0.0050),
-        ]
-        cx = [p[0] for p in cie_xy]; cy = [p[1] for p in cie_xy]
-        # === CIE 1931 colour fill via ray-intersection from D65 white point ===
+        plot_data = build_cie_plot_data(_forward, _CIE_X, _CIE_Y, _CIE_Z)
+        cx, cy = plot_data.spectral_locus_xy.T
+        # Schematic colour fill inside the spectral locus and the line of purples.
         import matplotlib.path as mpath_mod
 
         @st.cache_data(show_spinner=False)
-        def _cie_colour_image():
-            n_half = len(cx) // 2
-            cx_h = np.array(cx[:n_half], dtype=np.float64)
-            cy_h = np.array(cy[:n_half], dtype=np.float64)
-            wl_h = np.linspace(380, 780, n_half)
+        def _cie_colour_image(cx_h, cy_h, wl_h, white_xy):
             cx_cl = np.append(cx_h, cx_h[0])
             cy_cl = np.append(cy_h, cy_h[0])
             lp = mpath_mod.Path(np.column_stack([cx_cl, cy_cl]))
-            wx, wy = 0.3333, 0.3333
+            wx, wy = white_xy
             res = 750
             gxv = np.linspace(0, 0.80, res)
             gyv = np.linspace(0, 0.90, res)
@@ -4397,7 +4365,7 @@ with tab4:
             dx /= dp; dy /= dp
             best_t = np.full(ni, np.inf)
             best_w = np.full(ni, 550.0)
-            for k in range(n_half - 1):
+            for k in range(len(wl_h) - 1):
                 x1, y1 = cx_h[k], cy_h[k]
                 x2, y2 = cx_h[k+1], cy_h[k+1]
                 det = dx*(y1-y2) - dy*(x1-x2)
@@ -4427,8 +4395,8 @@ with tab4:
                     if good_p.any():
                         gi = np.where(nohit)[0][good_p]
                         t_g = t_p[good_p]; s_g = s_p[good_p]
-                        r1, g1, b1 = _wl2rgb(380)
-                        r2, g2, b2 = _wl2rgb(700)
+                        r1, g1, b1 = _wl2rgb(wl_h[0])
+                        r2, g2, b2 = _wl2rgb(wl_h[-1])
                         for m in range(len(gi)):
                             rr = (1-s_g[m])*r1 + s_g[m]*r2
                             gg = (1-s_g[m])*g1 + s_g[m]*g2
@@ -4448,15 +4416,18 @@ with tab4:
                     b[iy[hi[m]],ix[hi[m]]] = pur[m]*bb+(1-pur[m])*0.98
             return np.stack([r, g, b], axis=-1), inside
 
-        rgb_img, ccmask = _cie_colour_image()
+        rgb_img, _ = _cie_colour_image(cx, cy, _CIE_WAVELENGTHS, D65_WHITE_XY)
         ax.imshow(rgb_img, extent=[0, 0.80, 0, 0.90], origin="lower", aspect="auto", zorder=0)
 
         # Locus outline
         ax.fill(cx, cy, color="#f0f0f0", alpha=0.15, zorder=1)
         ax.plot(cx, cy, "k-", linewidth=1.0, zorder=2)
 
-        # Purple line: straight line connecting 380nm and 700nm endpoints
+        # Line of purples closes the two ends of the plotted spectral locus.
         ax.plot([cx[0], cx[-1]], [cy[0], cy[-1]], "k-", linewidth=0.8, alpha=0.4, zorder=2)
+
+        ax.plot(*D65_WHITE_XY, "k+", ms=8, zorder=5, label="D65")
+        ax.annotate("D65", D65_WHITE_XY, xytext=(5, 5), textcoords="offset points")
 
         # sRGB gamut triangle (standard coordinates)
         sR, sG, sB = (0.640, 0.330), (0.300, 0.600), (0.150, 0.060)
@@ -4477,10 +4448,10 @@ with tab4:
             620: ("620 nm", 18, 14),
             700: ("700 nm", 18, -22),
         }
+        locus_by_wavelength = dict(zip(_CIE_WAVELENGTHS, plot_data.spectral_locus_xy))
         for wl_nm, (label, dx, dy) in wl_labels.items():
-            idx = int((wl_nm - 380) / 5)
-            if 0 <= idx < len(cie_xy):
-                px, py = cie_xy[idx]
+            if wl_nm in locus_by_wavelength:
+                px, py = locus_by_wavelength[wl_nm]
                 ax.annotate(label, (px, py), textcoords="offset points",
                            xytext=(dx, dy), fontsize=7, color="#444",
                            ha="center", va="center", zorder=5,
@@ -4489,17 +4460,15 @@ with tab4:
         # Derive the current point from the same validated ForwardResult used by
         # the preview, spectrum plot, and CSV export.
         try:
-            if _forward.spectrum_available:
-                _xyz = spectrum_to_xyz_d65(_forward.reflectance, _forward.wavelengths_nm)
-                _xy = xyz_to_xy(_xyz)
-                px, py = float(_xy[0]), float(_xy[1])
-                if np.isfinite(px) and np.isfinite(py):
-                    ax.plot(px, py, "o", color="#FF1744", markersize=9, markeredgecolor="white", markeredgewidth=1.2, zorder=6)
-                    ax.annotate(f"({px:.3f}, {py:.3f})", (px, py),
-                               textcoords="offset points", xytext=(10, 10),
-                               fontsize=8, color="#333", zorder=6)
+            if plot_data.current.available:
+                px, py = plot_data.current.xy
+                ax.plot(px, py, "o", color="#FF1744", markersize=9,
+                        markeredgecolor="white", markeredgewidth=1.2, zorder=6)
+                ax.annotate(f"({px:.3f}, {py:.3f})", (px, py),
+                            textcoords="offset points", xytext=(10, 10),
+                            fontsize=8, color="#FF1744", fontweight="bold")
             else:
-                st.caption(f"当前路由没有可用光谱，无法标注色度点：{_forward.error}")
+                st.caption(f"当前路线无法标注色度点：{plot_data.current.reason}")
         except Exception as e:
             st.caption(f"色度点计算失败：{e}")
 
@@ -4513,7 +4482,7 @@ with tab4:
         fig.tight_layout()
         st.pyplot(fig)
         plt.close(fig)
-        st.caption("灰色区域: CIE 1931 色度图马蹄轨迹 | 虚线三角: sRGB 色域 | 红点: 当前预测色坐标 | 波长标注: 单色光位置")
+        st.caption("背景颜色仅作示意｜虚线三角为 sRGB 色域｜红点为当前反射谱的 D65 色度｜波长标注为单色光位置")
     except Exception as e:
         st.caption(f"色度图渲染失败: {e}")
 
@@ -4572,7 +4541,7 @@ with tab5:
                 srgb_primaries_xy[:, 0], srgb_primaries_xy[:, 1],
                 "k--", lw=0.8, alpha=0.5, label="sRGB 色域",
             )
-            ax_cie.plot(0.3127, 0.3290, "k+", ms=8, alpha=0.5, label="D65")
+            ax_cie.plot(*D65_WHITE_XY, "k+", ms=8, alpha=0.5, label="D65")
             if _cie_plot.current.available:
                 xy = _cie_plot.current.xy
                 ax_cie.plot(
@@ -5658,7 +5627,7 @@ try:
     if _forward.spectrum_available:
         swatch_size = 100
         swatch = np.ones((swatch_size, swatch_size, 3), dtype=np.uint8)
-        r255, g255, b255 = int(rgb[0]*255), int(rgb[1]*255), int(rgb[2]*255)
+        r255, g255, b255 = rgb_255(_forward.rgb)
         swatch[:,:,0] = r255; swatch[:,:,1] = g255; swatch[:,:,2] = b255
         img = Image.fromarray(swatch)
         buf = io.BytesIO()

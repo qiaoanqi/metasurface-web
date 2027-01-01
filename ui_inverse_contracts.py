@@ -10,6 +10,8 @@ import json
 import math
 from typing import Any, Iterable, Mapping
 
+from color_utils import rgb_255
+
 
 _STRUCTURES = {"single", "dual", "fp"}
 
@@ -172,7 +174,7 @@ def build_inverse_candidate(
     rgb = tuple(_finite_float(value, "predicted_rgb") for value in predicted_rgb)
     if len(rgb) != 3 or any(value < 0.0 or value > 1.0 for value in rgb):
         raise ValueError("predicted_rgb must contain three values in [0, 1]")
-    rgb255 = tuple(max(0, min(255, int(value * 255))) for value in rgb)
+    rgb255 = rgb_255(rgb)
     record: dict[str, Any] = {
         "rank": rank_value,
         "structure_type": structure,

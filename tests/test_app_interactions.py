@@ -111,6 +111,44 @@ def _run_app_with_session_state(values):
     return at.run(timeout=30)
 
 
+def test_white_reflector_uses_one_d65_point_and_swatch(monkeypatch, _offline_small_app):
+    import io
+    import json
+    from PIL import Image
+    import engine
+    import streamlit as st
+    from ui_cie_contracts import D65_WHITE_XY
+
+    wl = np.arange(380, 781)
+    monkeypatch.setattr(engine.MetaSurfaceColorEngine, "compute_spectrum",
+                        lambda *_args, **_kwargs: (wl, np.ones_like(wl)))
+    figures_with_points = []
+
+    def record_cie(fig, **_kwargs):
+        points = []
+        for ax in fig.axes:
+            for line in ax.lines:
+                if line.get_marker() == "o" and len(line.get_xdata()) == 1:
+                    points.append((line.get_xdata()[0], line.get_ydata()[0]))
+        if points:
+            figures_with_points.append(points)
+
+    monkeypatch.setattr(st, "pyplot", record_cie)
+    at = _run_app_with_session_state({"ml_accel": False})
+    assert not at.exception
+    assert "255 / 255 / 255" in _markdown_text(at)
+    assert len(figures_with_points) == 2
+    for points in figures_with_points:
+        np.testing.assert_allclose(points, np.broadcast_to(D65_WHITE_XY, (len(points), 2)))
+    exported = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+    assert exported["wavelengths_nm"] == wl.tolist()
+    assert exported["reflectance"] == [1] * len(wl)
+    swatch = _latest_download_data(_offline_small_app, "下载色板 PNG")
+    with Image.open(io.BytesIO(swatch)) as image:
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+    assert _latest_download_names(_offline_small_app)["下载色板 PNG"] == "swatch_ffffff.png"
+
+
 def _disable_rcwa_registry(monkeypatch):
     """Force the single-pillar ML route to the generic bound resource."""
     import ml_module
@@ -1697,6 +1735,8 @@ def _force_current_smart_registry(monkeypatch, *, exact_pair=True):
 
 def test_smart_inverse_export_uses_all_canonical_candidates(
         monkeypatch, _offline_small_app):
+    import csv
+    import io
     import json
     import ml_module
     import streamlit as st
@@ -1705,7 +1745,7 @@ def test_smart_inverse_export_uses_all_canonical_candidates(
     _force_current_smart_registry(monkeypatch)
     candidates = [
         (None, MetaSurfaceParam(180.0, 300.0, 400.0),
-         np.array([0.2, 0.4, 0.6]), 3.0, 2.0),
+         np.array([0.99994710, 1.0, 0.99994992]), 3.0, 2.0),
         (None, MetaSurfaceParam(200.0, 320.0, 420.0),
          np.array([0.3, 0.5, 0.7]), 4.0, 2.8),
     ]
@@ -1729,6 +1769,11 @@ def test_smart_inverse_export_uses_all_canonical_candidates(
     assert len(payload["candidates"]) == len(candidates)
     assert all(item["method_id"] == "smart" for item in payload["candidates"])
     assert all(item["route_id"] == "rcwa_surrogate" for item in payload["candidates"])
+    assert payload["candidates"][0]["predicted_rgb255"] == [255, 255, 255]
+    assert payload["candidates"][0]["predicted_hex"] == "#FFFFFF"
+    assert payload["candidates"][1]["predicted_rgb255"][1] == 128
+    csv_data = _latest_download_data(_offline_small_app, "💾 导出逆设计 CSV")
+    assert next(csv.DictReader(io.StringIO(csv_data)))["predicted_hex"] == "#FFFFFF"
 
 
 @pytest.mark.parametrize(

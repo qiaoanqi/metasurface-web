@@ -10,7 +10,42 @@ import re
 from typing import Any, Callable, Iterable, Mapping
 
 from color_utils import clamp01
-from paper2_colorimetry import spectrum_to_labels_d65, WAVELENGTHS_NM
+from paper2_colorimetry import COLORIMETRY_VERSION, WAVELENGTHS_NM, spectrum_to_labels_d65
+
+
+WEB_COLORIMETRY = f"{COLORIMETRY_VERSION} / CIE 1931 2° / 380–780 nm at 5 nm / trapezoid"
+
+
+def reflectance_color_d65(wavelengths_nm: Any, reflectance: Any) -> dict[str, np.ndarray]:
+    """Convert one spectrum or a batch on one shared wavelength axis."""
+    wavelengths = np.asarray(wavelengths_nm, dtype=float)
+    spectra = np.asarray(reflectance, dtype=float)
+    if (wavelengths.ndim != 1 or wavelengths.size < 2 or spectra.ndim not in (1, 2)
+            or spectra.shape[-1] != wavelengths.size):
+        raise ValueError("光谱形状校验失败")
+    if not np.isfinite(wavelengths).all() or not np.isfinite(spectra).all():
+        raise ValueError("光谱含有非有限值")
+    if (not np.all(np.diff(wavelengths) > 0)
+            or wavelengths[0] > WAVELENGTHS_NM[0] or wavelengths[-1] < WAVELENGTHS_NM[-1]):
+        raise ValueError("光谱波长必须严格递增并完整覆盖 380–780 nm")
+    spectra = np.clip(spectra, 0.0, None)
+    if not np.array_equal(wavelengths, WAVELENGTHS_NM):
+        if spectra.ndim == 1:
+            spectra = np.interp(WAVELENGTHS_NM, wavelengths, spectra)
+        elif spectra.shape[0]:
+            spectra = np.stack([np.interp(WAVELENGTHS_NM, wavelengths, row) for row in spectra])
+        else:
+            spectra = np.empty((0, WAVELENGTHS_NM.size))
+    return spectrum_to_labels_d65(spectra)
+
+
+def xyz_to_spectral_xy(xyz: Any) -> np.ndarray:
+    """Return chromaticities and mark samples without a defined point as NaN."""
+    xyz = np.asarray(xyz, dtype=float)
+    total = xyz.sum(axis=-1, keepdims=True)
+    valid = np.isfinite(xyz).all(axis=-1, keepdims=True) & np.isfinite(total) & (total > 1e-12)
+    xy = np.full_like(xyz[..., :2], np.nan)
+    return np.divide(xyz[..., :2], total, out=xy, where=valid)
 
 
 @dataclass(frozen=True)
@@ -23,6 +58,8 @@ class ForwardResult:
     provenance: dict[str, Any]
     spectrum_available: bool = True
     error: str = ""
+    xyz: np.ndarray | None = None
+    lab: np.ndarray | None = None
 
 
 def normalize_forward_result(
@@ -39,31 +76,29 @@ def normalize_forward_result(
         return ForwardResult(
             None, None, None if rgb is None else np.asarray(rgb, dtype=float),
             provenance_dict, False, error or "当前路由未提供可用光谱")
-    wls = np.asarray(wavelengths, dtype=float).reshape(-1)
-    refl = np.asarray(reflectance, dtype=float).reshape(-1)
-    if (wls.shape != refl.shape or wls.size == 0
-            or not np.all(np.isfinite(wls)) or not np.all(np.isfinite(refl))):
-        return ForwardResult(None, None, None, provenance_dict, False, "光谱形状或有限值校验失败")
-    refl = np.clip(refl, 0.0, None)
     try:
-        if not np.array_equal(wls, WAVELENGTHS_NM):
-            if (not np.all(np.diff(wls) > 0) or wls[0] > 380 or wls[-1] < 780):
-                raise ValueError("光谱必须单调覆盖 380–780 nm")
-            samples = np.interp(WAVELENGTHS_NM, wls, refl)
-        else:
-            samples = refl
-        computed_rgb = spectrum_to_labels_d65(samples)["srgb_display"]
+        wls = np.asarray(wavelengths, dtype=float)
+        refl = np.asarray(reflectance, dtype=float)
+        if refl.ndim != 1:
+            raise ValueError("正向结果必须包含一条光谱")
+        color = reflectance_color_d65(wls, refl)
     except Exception as exc:
         return ForwardResult(None, None, None, provenance_dict, False, f"光谱颜色转换失败: {exc}")
-    if computed_rgb.size != 3 or not np.all(np.isfinite(computed_rgb)):
+    if not all(np.isfinite(value).all() for value in color.values()):
         return ForwardResult(None, None, None, provenance_dict, False, "光谱颜色转换失败")
-    return ForwardResult(wls, refl, clamp01(computed_rgb), provenance_dict, True, "")
+    provenance_dict["colorimetry"] = WEB_COLORIMETRY
+    return ForwardResult(
+        wls, np.clip(refl, 0.0, None), color["srgb_display"], provenance_dict,
+        xyz=color["xyz"], lab=color["lab"],
+    )
 
 
 def sync_forward_status(result: ForwardResult) -> ForwardResult:
     """Expose availability/error in the same provenance object as the result."""
     result.provenance["spectrum_available"] = bool(result.spectrum_available)
     result.provenance["spectrum_error"] = str(result.error)
+    if result.spectrum_available:
+        result.provenance["colorimetry"] = WEB_COLORIMETRY
     return result
 
 
