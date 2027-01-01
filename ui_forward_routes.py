@@ -14,6 +14,7 @@ from paper2_colorimetry import COLORIMETRY_VERSION, WAVELENGTHS_NM, spectrum_to_
 
 
 WEB_COLORIMETRY = f"{COLORIMETRY_VERSION} / CIE 1931 2° / 380–780 nm at 5 nm / trapezoid"
+SPECTRAL_DELTA_E_COLORIMETRY = f"{WEB_COLORIMETRY} / unclipped XYZ to Lab, CIEDE2000"
 
 
 def reflectance_color_d65(wavelengths_nm: Any, reflectance: Any) -> dict[str, np.ndarray]:

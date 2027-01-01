@@ -56,11 +56,13 @@ from ui_forward_routes import (
     ForwardResult, normalize_forward_result, sync_forward_status,
     inverse_candidates_available, mapping_domain_contract,
     build_mapping_cells, nearest_available_mapping_index, forward_export_basename,
-    MappingCellResult,
+    MappingCellResult, SPECTRAL_DELTA_E_COLORIMETRY, WEB_COLORIMETRY,
+    reflectance_color_d65, xyz_to_spectral_xy,
 )
 from ui_inverse_contracts import (
     InverseContext, InverseRun, build_inverse_candidate,
     candidate_parameter_updates, fp_search_cache_key,
+    FP_INVERSE_ALGORITHM_VERSION as _FP_INVERSE_ALGORITHM_VERSION,
     invalidate_inverse_run, inverse_context_fingerprint,
     inverse_method_registry, inverse_run_matches, serialize_inverse_run,
 )
@@ -74,18 +76,12 @@ from ui_benchmark_contracts import (
 ENABLE_LLM_FEATURES = False
 # 三方案搜索本身是本地确定性计算，不依赖 LLM，继续保留。
 ENABLE_MULTI_SCHEME_SEARCH = True
-_FP_INVERSE_ALGORITHM_VERSION = "fp-dbr-grid-v1"
 _DUAL_MODEL_RELATIVE_PATH = "models/dual_mlp_v3_multi.onnx"
 _DUAL_MODEL_VERSION = "dual_mlp_v3_multi.onnx"
 from color_utils import (
     CIE_WAVELENGTHS as _CIE_WAVELENGTHS, CIE_X as _CIE_X, CIE_Y as _CIE_Y, CIE_Z as _CIE_Z,
-    WL as _WL, CIE_NORM as _CIE_NORM, D65, SRGB_M as _SRGB_M_NP,
-    spectrum_to_xyz, xyz_to_srgb, spectrum_to_srgb, clamp01,
-    srgb_to_linear, rgb_to_xyz, xyz_to_xy, rgb_to_xy,
-    xyz_to_lab, rgb_to_lab, rgb_to_hex, rgb_255,
-    delta_e76, delta_e2000,
+    clamp01, rgb_to_lab, rgb_to_hex, rgb_255, delta_e2000,
 )
-from paper2_colorimetry import spectrum_to_xyz_d65, xyz_to_lab_d65
 from competition.reference_library import (
     ReferenceLibraryError,
     load_reference_library,
@@ -189,8 +185,6 @@ def _open_pattern_upload(uploaded_file):
         return None, {}, f"图像无法通过完整性校验：{type(exc).__name__}。"
 
 # ===================== Constants & Helpers =====================
-# D65 imported from color_utils
-
 # CIE 1931 data imported from color_utils
 
 
@@ -391,7 +385,7 @@ def _local_model_exists(relative_path):
 def _ui_code_artifact_identity(relative_paths):
     """Read current small route source bytes; never load a model/checkpoint."""
     dependencies = (
-        "app.py", "ui_analysis_snapshots.py", "ui_model_resources.py",
+        "app.py", "ui_analysis_snapshots.py", "ui_model_resources.py", "paper2_colorimetry.py",
         *tuple(relative_paths),
     )
     return source_artifact_identity(
@@ -1399,7 +1393,7 @@ def _render_reference_recheck_details(
         difference = compared_reflectance - match.reflectance
         max_abs_difference = float(np.max(np.abs(difference)))
         rmse = float(np.sqrt(np.mean(np.square(difference))))
-        current_lab = xyz_to_lab_d65(spectrum_to_xyz_d65(compared_reflectance, reference_wavelengths))
+        current_lab = reflectance_color_d65(reference_wavelengths, compared_reflectance)["lab"]
         delta_e = float(delta_e2000(current_lab, match.lab_d65))
         st.caption("色差按两条光谱的 D65 加权 XYZ 直接计算，显示色经过 sRGB 裁剪。")
         metric_cols = st.columns(3)
@@ -1447,7 +1441,7 @@ def _render_reference_recheck_details(
                 "comparison": {
                     "max_abs_reflectance_difference": max_abs_difference,
                     "reflectance_rmse": rmse,
-                    "colorimetry": "D65 / CIE 1931 2° / unclipped Lab",
+                    "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                     "current_lab_d65": current_lab.tolist(),
                     "delta_e2000": delta_e,
                 },
@@ -3025,7 +3019,7 @@ with tab1:
         _sensitivity_runtime_issue = _analysis_runtime_identity_issue(
             _sensitivity_context)
         _sensitivity_execution_available = bool(
-            _forward.spectrum_available and _sensitivity_artifact_available
+            _forward.spectrum_available and _forward.lab is not None and _sensitivity_artifact_available
             and not _sensitivity_runtime_issue)
         _sensitivity_load = load_analysis_snapshot(st.session_state, _sensitivity_context)
         run_sensitivity = st.button(
@@ -3121,7 +3115,7 @@ with tab1:
                     _sensitivity_route = FrozenSpectrumRoute(
                         _analysis_route_id, _analysis_route_label,
                         lambda geometry: _sensitivity_forward(geometry))
-                    base_lab = rgb_to_lab(np.asarray(rgb, dtype=float))
+                    base_lab = _forward.lab
                     snapshot_rows = []
                     for label, key in params:
                         resolved = [
@@ -3142,7 +3136,7 @@ with tab1:
                             if (
                                 route_ok and resolution.status == "available"
                                 and result is not None and result.spectrum_available
-                                and result.rgb is not None
+                                and result.rgb is not None and result.lab is not None
                             ):
                                 varied_rgb = np.asarray(result.rgb, dtype=float)
                                 sides[side_name] = {
@@ -3151,7 +3145,7 @@ with tab1:
                                     "evaluated_value": resolution.evaluated_value,
                                     "actual_delta_nm": resolution.actual_delta_nm,
                                     "rgb": varied_rgb.tolist(),
-                                    "delta_e2000": float(delta_e2000(base_lab, rgb_to_lab(varied_rgb))),
+                                    "delta_e2000": float(delta_e2000(base_lab, result.lab)),
                                     "reason": "",
                                 }
                             else:
@@ -3169,6 +3163,7 @@ with tab1:
                     _sensitivity_payload = {
                         "status": "available", "reason": "",
                         "base_rgb": np.asarray(rgb, dtype=float).tolist(),
+                        "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                         "route_id": _analysis_route_id,
                         "analysis_artifact_version": (
                             _sensitivity_context.artifact_version),
@@ -3251,7 +3246,7 @@ with tab1:
                                 unsafe_allow_html=True)
                 st.caption(
                     f"固定模型路线：{_route_label}；快照 fingerprint={_sensitivity_context.fingerprint[:12]}…；"
-                    "色差为 CIEDE2000（ΔE00），未把单一数值当作通用感知阈值。"
+                    "色差由两条反射谱的 D65 未裁剪 XYZ 转 Lab 后计算 CIEDE2000（ΔE00）；色块为显示 sRGB。"
                 )
 
 # Tab 2: Inverse Design
@@ -3313,8 +3308,9 @@ with tab2:
     _previous_inverse_run = st.session_state.get("_inverse_run")
     _context_was_initialized = bool(
         st.session_state.get("_inverse_context_initialized", False))
-    if _previous_inverse_run is not None and invalidate_inverse_run(
-            _previous_inverse_run, _inverse_context) is None:
+    if _previous_inverse_run is not None and (
+            st.session_state.get("_inverse_colorimetry") != WEB_COLORIMETRY
+            or invalidate_inverse_run(_previous_inverse_run, _inverse_context) is None):
         _clear_inverse_results()
         st.session_state.pop("_inverse_run", None)
         st.info("搜索上下文已变化；旧候选、应用按钮与导出已失效并隐藏。")
@@ -3322,6 +3318,7 @@ with tab2:
         _clear_inverse_results()
         st.session_state.pop("_inverse_run", None)
     st.session_state._inverse_context_initialized = True
+    st.session_state["_inverse_colorimetry"] = WEB_COLORIMETRY
     _render_inverse_context(_inverse_context, _forward.provenance)
 
     _method_states = _inverse_method_states(
@@ -3652,7 +3649,6 @@ with tab2:
             except Exception as e: logging.warning(f"AI a-Si: {e}")
             # FP DBR (same pattern as FP cavity tab search)
             try:
-                from color_utils import spectrum_to_srgb, rgb_to_lab, delta_e2000
                 tl = rgb_to_lab(target_rgb_norm)
                 pol_te = polarization.startswith("TE")
                 best = None; best_de = 999
@@ -3660,7 +3656,7 @@ with tab2:
                 for wl in range(380, 785, 20):
                     for t in range(50, 605, 20):
                         wls, refl = fp_dielectric_spectrum(t, float(wl), 3, 5, angle, pol_te)
-                        rgb_c = spectrum_to_srgb(wls, refl)
+                        rgb_c = reflectance_color_d65(wls, refl)["srgb_display"]
                         de = delta_e2000(tl, rgb_to_lab(rgb_c))
                         if de < best_de: best_de = de; best = (de, t, wl, rgb_c)
                 if best:
@@ -3768,7 +3764,7 @@ with tab2:
                 for wl in wl_coarse:
                     for t in t_coarse:
                         wls, refl = _fp_spec(t, float(wl), 3, 5, angle, pol_te)
-                        rgb_c = spectrum_to_srgb(wls, refl)
+                        rgb_c = reflectance_color_d65(wls, refl)["srgb_display"]
                         de = delta_e2000(target_lab, rgb_to_lab(rgb_c))
                         results.append((de, float(wl), float(t), rgb_c))
                         count += 1
@@ -3786,7 +3782,7 @@ with tab2:
                             wl_f = max(380, min(780, wl_c + dw))
                             t_f = max(50, min(600, t_c + dt))
                             wls, refl = _fp_spec(t_f, wl_f, 3, 5, angle, pol_te)
-                            rgb_f = spectrum_to_srgb(wls, refl)
+                            rgb_f = reflectance_color_d65(wls, refl)["srgb_display"]
                             de = delta_e2000(target_lab, rgb_to_lab(rgb_f))
                             fine_results.append((de, wl_f, t_f, rgb_f))
 
@@ -4582,6 +4578,7 @@ with tab5:
         P = np.arange(220, 580, 40, dtype=np.float32)
         pol_TE = True
         xy_list = []
+        failed_samples = 0
         # Process in batches to avoid OOM
         for d in D:
             d_batch = []; h_batch = []; p_batch = []
@@ -4601,49 +4598,56 @@ with tab5:
             spec = _tm.batch_lorentzian_spectrum(d_t, h_t, p_t,
                 _tm.torch.zeros(len(d_batch)), pol_TE,
                 material=material, substrate=substrate)
-            rgb = _tm.batch_spectrum_to_rgb(spec).numpy()
-            for r in rgb:
-                r = np.clip(r, 0, 1)
-                xy_list.append(rgb_to_xy(r))
-        return np.array(xy_list) if xy_list else np.zeros((0, 2))
+            spectra = spec.detach().cpu().numpy()
+            finite = np.isfinite(spectra).all(axis=1)
+            color = reflectance_color_d65(_CIE_WAVELENGTHS, spectra[finite])
+            xy = xyz_to_spectral_xy(color["xyz"])
+            valid = np.isfinite(xy).all(axis=1)
+            xy_list.extend(xy[valid])
+            failed_samples += len(spectra) - int(valid.sum())
+        return GamutSamples(np.asarray(xy_list, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
     def _fp_dbr_gamut_points():
         """Sample the dielectric-mirror FP-TMM route."""
         from fp_cavity import fp_dielectric_spectrum
-        from color_utils import spectrum_to_srgb as _g2s, rgb_to_xy as _g2xy
         pts = []
         failed_samples = 0
         for t in range(50, 601, 10):
             for wl_c in range(380, 781, 10):
                 try:
                     wls, refl = fp_dielectric_spectrum(t, float(wl_c), 3, 5, 0.0, True)
-                    rgb = _g2s(wls, np.clip(refl, 0, None))
-                    pts.append(_g2xy(rgb))
+                    xy = xyz_to_spectral_xy(reflectance_color_d65(wls, refl)["xyz"])
+                    if np.isfinite(xy).all():
+                        pts.append(xy)
+                    else:
+                        failed_samples += 1
                 except Exception:
                     failed_samples += 1
-        return GamutSamples(np.asarray(pts, dtype=float), failed_samples)
+        return GamutSamples(np.asarray(pts, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
     def _fp_ag_gamut_points():
         """Sample the Ag-mirror FP-TMM route."""
         from fp_cavity import fp_cavity_spectrum
-        from color_utils import spectrum_to_srgb as _g2s, rgb_to_xy as _g2xy
         pts = []
         failed_samples = 0
         for t in range(50, 601, 10):
             for angle in range(0, 81, 10):
                 try:
                     wls, refl = fp_cavity_spectrum(t, float(angle), True)
-                    rgb = _g2s(wls, np.clip(refl, 0, None))
-                    pts.append(_g2xy(rgb))
+                    xy = xyz_to_spectral_xy(reflectance_color_d65(wls, refl)["xyz"])
+                    if np.isfinite(xy).all():
+                        pts.append(xy)
+                    else:
+                        failed_samples += 1
                 except Exception:
                     failed_samples += 1
-        return GamutSamples(np.asarray(pts, dtype=float), failed_samples)
+        return GamutSamples(np.asarray(pts, dtype=float).reshape(-1, 2), failed_samples)
 
     show_gamut = st.checkbox(
         "显示模型路线色域对比图", value=False,
-        help=("仅比较 Lorentz/Fano analytical approximation 与 FP-TMM 的采样结果；"
+        help=("仅比较 Lorentz/Fano analytical approximation 与 FP-TMM 的反射谱 D65 色度采样结果；"
               "不是直接 RCWA、代理模型精度或实验色域。"),
     )
     if show_gamut:
@@ -4684,7 +4688,7 @@ with tab5:
         srgb_primaries_xy = plot_base.srgb_triangle_xy
         ax_g.plot(x_xy, y_xy, "k-", lw=1.0, alpha=0.7)
         ax_g.fill(x_xy, y_xy, alpha=0.04, color="gray")
-        ax_g.plot(0.3127, 0.3290, "k+", ms=8, label="D65")
+        ax_g.plot(*D65_WHITE_XY, "k+", ms=8, label="D65")
         ax_g.plot(srgb_primaries_xy[:, 0], srgb_primaries_xy[:, 1],
                   "k--", lw=1.0, alpha=0.7, label="sRGB 色域")
 
@@ -4720,7 +4724,6 @@ with tab5:
         """Benchmark only locally eligible methods against one fixed target."""
         import time
         from fp_cavity import fp_cavity_spectrum
-        from color_utils import spectrum_to_srgb, delta_e2000, rgb_to_lab
         target_rgb = np.array([122, 79, 34], dtype=float) / 255.0  # #7A4F22
         target_lab = rgb_to_lab(target_rgb)
         mat = "TiO2 (anatase)"
@@ -4880,13 +4883,13 @@ with tab5:
             best_fp = None
             for t_nm in range(50, 601, 20):
                 wls, refl = fp_cavity_spectrum(t_nm, 0.0, True)
-                rgb_fp = spectrum_to_srgb(wls, np.clip(refl, 0, None))
+                rgb_fp = reflectance_color_d65(wls, refl)["srgb_display"]
                 de_fp = delta_e2000(target_lab, rgb_to_lab(rgb_fp))
                 if best_fp is None or de_fp < best_fp[0]:
                     best_fp = (de_fp, rgb_fp)
             if best_fp is not None:
                 candidates.append(best_fp)
-                contributors.append("FP-Ag TMM coarse scan")
+                contributors.append("FP-Ag TMM coarse scan (D65 display sRGB)")
             if len(contributors) < 2 or not candidates:
                 rows.append(BenchmarkRow.unavailable(
                     "compare", "跨结构候选比较", route="本地可用代理 + FP-TMM",
@@ -4920,17 +4923,22 @@ with tab5:
     with st.expander("⏱ 当前已注册方法的耗时与候选色差", expanded=False):
         st.caption(
             "只有当次实际运行成功并返回有限 sRGB 的方法才会报告耗时和 ΔE00；"
-            "未运行、缺模型和异常行只显示状态，不进入柱图。"
+            "FP 候选使用 D65 显示色；所有方法统一以显示 sRGB 转 Lab 计算相对目标色差。未运行、缺模型和异常行只显示状态，不进入柱图。"
         )
         run_bench = st.button("▶ 运行当前可用方法基准", use_container_width=True)
         if run_bench or "_bench_cache" in st.session_state:
             if run_bench:
                 with st.spinner("正在运行当前可用的本地方法..."):
                     st.session_state["_bench_cache"] = _benchmark_methods()
-            cached_benchmark_rows = st.session_state.get("_bench_cache")
+                    st.session_state["_bench_colorimetry"] = WEB_COLORIMETRY
+            cached_benchmark_rows = (
+                st.session_state.get("_bench_cache")
+                if st.session_state.get("_bench_colorimetry") == WEB_COLORIMETRY else None
+            )
             benchmark_rows = validate_benchmark_cache(cached_benchmark_rows)
             if benchmark_rows is None:
                 st.session_state.pop("_bench_cache", None)
+                st.session_state.pop("_bench_colorimetry", None)
                 st.warning("旧基准缓存已失效，请重新运行")
             elif not benchmark_rows:
                 st.info("本次基准没有返回结果，请重新运行。")
@@ -5109,7 +5117,7 @@ with tab5:
         st.caption(
             f"{_difference_contract.pair_evidence_text(material, substrate)}"
             f"{_difference_contract.boundary_text}"
-            "指标仅为两条模型路线输出经同一 color_utils 色度管线得到的模型间 CIEDE2000 差异；"
+            "指标为两条输出反射谱的 D65 未裁剪 XYZ 转 Lab 后计算的 CIEDE2000 差异；"
             "不是 RCWA 精度、实验误差或人眼感知阈值。"
         )
     if _difference_unavailable_reason:
@@ -5229,6 +5237,7 @@ with tab5:
             }
             if _difference_result.available:
                 _difference_payload.update({
+                    "colorimetry": SPECTRAL_DELTA_E_COLORIMETRY,
                     "delta_e2000": list(_difference_result.delta_e2000),
                     "fano_rgb": [list(row) for row in _difference_result.fano_rgb],
                     "generic_rgb": [list(row) for row in _difference_result.generic_rgb],

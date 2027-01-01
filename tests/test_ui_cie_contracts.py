@@ -138,6 +138,37 @@ def test_forward_d65_rejects_invalid_grid_and_shape():
         assert not normalize_forward_result(axis, samples, {}).spectrum_available
 
 
+def test_model_difference_compares_spectral_lab_in_batch_order():
+    from types import SimpleNamespace
+    import pytest
+    from color_utils import delta_e2000
+    from ui_model_difference_contracts import GENERIC_ONNX_ROUTE, evaluate_fano_vs_generic
+    from ui_forward_routes import reflectance_color_d65
+
+    wl = np.arange(380, 781, 5)
+    first = (wl == 480).astype(float)
+    second = first + (wl == 580)
+    geometry = np.array([[160, 260, 400], [180, 300, 420]])
+    calls = []
+
+    def predict(values, **_kwargs):
+        calls.append(values.copy())
+        return np.array([second, second])
+
+    evaluator = SimpleNamespace(contract=GENERIC_ONNX_ROUTE, predict_spectra=predict)
+    fano = np.array([first, second])
+    result = evaluate_fano_vs_generic(
+        evaluator, geometry, fano, material="TiO2 (anatase)", substrate="SiO2 (fused silica)",
+        polarization="TE (s-pol)", angle_deg=0,
+    )
+    assert result.available
+    assert len(calls) == 1
+    np.testing.assert_array_equal(calls[0], geometry)
+    expected = delta_e2000([6.88786166, -8.19857934, -29.47810243], [25.87907296, 2.72016111, 3.22684688])
+    assert result.delta_e2000 == pytest.approx([expected, 0], abs=2e-4)
+    np.testing.assert_allclose(result.fano_rgb, reflectance_color_d65(wl, fano)["srgb_display"])
+
+
 def test_fp_dbr_and_ag_captions_use_only_canonical_provenance():
     dbr = forward_provenance_caption(_provenance(
         material="TiO2 (cavity layer)",

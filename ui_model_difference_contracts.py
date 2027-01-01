@@ -11,7 +11,8 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
-from color_utils import WL, delta_e2000, rgb_to_lab, spectrum_to_srgb
+from color_utils import WL, delta_e2000
+from ui_forward_routes import reflectance_color_d65
 
 
 @dataclass(frozen=True)
@@ -515,9 +516,13 @@ def evaluate_fano_vs_generic(
         return ModelDifferenceResult(
             "unavailable", "generic ONNX 未返回有限 (N,81) 反射光谱")
 
-    fano_rgb = np.asarray([spectrum_to_srgb(WL, row) for row in fano], dtype=float)
-    generic_rgb = np.asarray(
-        [spectrum_to_srgb(WL, row) for row in generic], dtype=float)
+    try:
+        fano_color = reflectance_color_d65(WL, fano)
+        generic_color = reflectance_color_d65(WL, generic)
+    except ValueError as exc:
+        return ModelDifferenceResult("unavailable", f"D65 光谱颜色转换失败：{exc}")
+    fano_rgb = fano_color["srgb_display"]
+    generic_rgb = generic_color["srgb_display"]
     if (
         fano_rgb.shape != (len(values), 3)
         or generic_rgb.shape != (len(values), 3)
@@ -526,8 +531,8 @@ def evaluate_fano_vs_generic(
     ):
         return ModelDifferenceResult("unavailable", "模型颜色转换未返回有限 (N,3) sRGB")
     metrics = np.asarray([
-        delta_e2000(rgb_to_lab(left), rgb_to_lab(right))
-        for left, right in zip(fano_rgb, generic_rgb)
+        delta_e2000(left, right)
+        for left, right in zip(fano_color["lab"], generic_color["lab"])
     ], dtype=float)
     if metrics.shape != (len(values),) or not np.all(np.isfinite(metrics)):
         return ModelDifferenceResult("unavailable", "模型间 CIEDE2000 结果包含 NaN/Inf")

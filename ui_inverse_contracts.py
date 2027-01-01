@@ -14,6 +14,7 @@ from color_utils import rgb_255
 
 
 _STRUCTURES = {"single", "dual", "fp"}
+FP_INVERSE_ALGORITHM_VERSION = "fp-dbr-grid-v2-d65"
 
 
 @dataclass(frozen=True)
@@ -207,7 +208,7 @@ def fp_search_cache_key(
     context: InverseContext,
     *,
     mirror_type: str,
-    algorithm_version: str = "fp-dbr-grid-v1",
+    algorithm_version: str = FP_INVERSE_ALGORITHM_VERSION,
 ) -> str:
     """Bind cached FP candidates to the complete versioned search identity."""
     if context.structure_type != "fp":

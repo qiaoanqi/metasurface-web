@@ -149,6 +149,58 @@ def test_white_reflector_uses_one_d65_point_and_swatch(monkeypatch, _offline_sma
     assert _latest_download_names(_offline_small_app)["下载色板 PNG"] == "swatch_ffffff.png"
 
 
+def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import fp_cavity
+    import ui_cie_contracts as cie
+
+    wl = np.arange(380, 781, 5)
+    spectra = np.array([wl == 480, wl == 550, wl == 610, wl < 0], dtype=float)
+    expected = np.array([[0.09129351, 0.13270204], [0.30160387, 0.69230769], [0.66576358, 0.33401065]])
+    observed = []
+
+    class Spectrum:
+        def __init__(self, size):
+            self.size = size
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return spectra[np.arange(self.size) % len(spectra)]
+
+    torch_api = SimpleNamespace(tensor=np.asarray, zeros=np.zeros, float32=np.float32)
+    monkeypatch.setitem(sys.modules, "torch_model", SimpleNamespace(
+        torch=torch_api, batch_lorentzian_spectrum=lambda d, *_args, **_kwargs: Spectrum(len(d)),
+    ))
+    monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum",
+                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+    monkeypatch.setattr(fp_cavity, "fp_cavity_spectrum",
+                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+    real_evaluate = cie.evaluate_gamut
+
+    def record_evaluation(*args):
+        result = real_evaluate(*args)
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(cie, "evaluate_gamut", record_evaluation)
+    at = _run_app()
+    assert not observed
+    _control(at, "checkbox", "显示模型路线色域对比图").check()
+    at = at.run(timeout=30)
+    assert not at.exception
+    assert len(observed) == 4
+    for result in observed:
+        assert result.available and result.warning
+        for point in expected:
+            assert np.min(np.max(np.abs(result.points_xy - point), axis=1)) < 1e-6
+
+
 def _disable_rcwa_registry(monkeypatch):
     """Force the single-pillar ML route to the generic bound resource."""
     import ml_module
@@ -1923,11 +1975,7 @@ def test_fp_first_search_exports_and_second_identical_search_hits_cache(
     def fp_stub(t_nm, center_nm, *args, **kwargs):
         calls.append((float(t_nm), float(center_nm)))
         wavelengths = np.linspace(380.0, 780.0, 81)
-        reflectance = np.full_like(
-            wavelengths,
-            0.2 + 0.2 * ((float(t_nm) + float(center_nm)) % 100.0) / 100.0,
-        )
-        return wavelengths, reflectance
+        return wavelengths, np.ones_like(wavelengths)
 
     monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum", fp_stub)
     at = _run_app()
@@ -1948,6 +1996,8 @@ def test_fp_first_search_exports_and_second_identical_search_hits_cache(
         _offline_small_app, "💾 导出逆设计 JSON"))
     assert payload["method"] == {"id": "fp", "label": "FP 腔搜索"}
     assert len(payload["candidates"]) == 3
+    assert all(item["predicted_rgb255"] == [255, 255, 255] for item in payload["candidates"])
+    assert all("fp-dbr-grid-v2-d65" in item["model_version"] for item in payload["candidates"])
     assert first_search_calls > 100
 
     before_second = len(calls)
@@ -2745,11 +2795,14 @@ def _click_benchmark(at):
     return at.run(timeout=30)
 
 
-def _run_app_with_benchmark_cache(value):
+def _run_app_with_benchmark_cache(value, *, current=True):
     from streamlit.testing.v1 import AppTest
+    from ui_forward_routes import WEB_COLORIMETRY
 
     at = AppTest.from_file("app.py")
     at.session_state["_bench_cache"] = value
+    if current:
+        at.session_state["_bench_colorimetry"] = WEB_COLORIMETRY
     return at.run(timeout=30)
 
 
@@ -2781,7 +2834,8 @@ def test_benchmark_stale_cache_fails_closed_without_rendering(stale_cache):
     assert "_bench_cache" not in at.session_state
 
 
-def test_benchmark_typed_cache_continues_to_render():
+@pytest.mark.parametrize("current", [True, False])
+def test_benchmark_typed_cache_continues_to_render(current):
     from ui_benchmark_contracts import BenchmarkRow
 
     row = BenchmarkRow(
@@ -2790,12 +2844,12 @@ def test_benchmark_typed_cache_continues_to_render():
         timing_source="测试计时器", metric_source="测试有限 sRGB",
         detail="合法 typed cache fixture。",
     )
-    at = _run_app_with_benchmark_cache((row,))
+    at = _run_app_with_benchmark_cache((row,), current=current)
     text = _markdown_text(at)
 
     assert len(at.exception) == 0
-    assert not any("旧基准缓存已失效" in item.value for item in at.warning)
-    assert "| 合法缓存方法 | 可用 | 0.125s | 1.500 | 测试代理路线 |" in text
+    assert any("旧基准缓存已失效" in item.value for item in at.warning) is not current
+    assert ("| 合法缓存方法 | 可用 | 0.125s | 1.500 | 测试代理路线 |" in text) is current
 
 
 def test_benchmark_empty_typed_cache_is_handled_without_rendering():
@@ -2820,8 +2874,8 @@ def test_benchmark_click_missing_model_and_not_run_rows_have_no_numbers(monkeypa
             else real_isfile(path)
         ),
     )
+    _disable_rcwa_registry(monkeypatch)
     monkeypatch.setattr(ml_module, "init_rcwa_ml", lambda: False)
-    monkeypatch.setattr(ml_module, "_RCWA_SESSIONS", {})
     at = _click_benchmark(_run_app())
     text = _markdown_text(at)
 
@@ -3121,6 +3175,7 @@ def test_sensitivity_snapshot_runs_once_reuses_and_hides_when_stale(monkeypatch)
     import ui_forward_routes as routes
     from streamlit.testing.v1 import AppTest
     from ui_analysis_snapshots import ANALYSIS_SESSION_KEYS
+    from color_utils import delta_e2000
 
     st.cache_data.clear()
     calls = {"series": 0}
@@ -3132,7 +3187,10 @@ def test_sensitivity_snapshot_runs_once_reuses_and_hides_when_stale(monkeypatch)
 
     def spectrum(self, param, wl_start=380.0, wl_end=780.0, n_pts=81):
         wavelengths = np.linspace(wl_start, wl_end, n_pts)
-        return wavelengths, np.full(n_pts, 0.25)
+        reflectance = (wavelengths == 480).astype(float)
+        if param.diameter_nm != 180.0:
+            reflectance[wavelengths == 580] = 1
+        return wavelengths, reflectance
 
     monkeypatch.setattr(routes, "evaluate_frozen_series", counted_series)
     monkeypatch.setattr(engine_module.MetaSurfaceColorEngine, "compute_spectrum", spectrum)
@@ -3148,6 +3206,10 @@ def test_sensitivity_snapshot_runs_once_reuses_and_hides_when_stale(monkeypatch)
     assert len(at.exception) == 0
     assert calls["series"] == 3
     assert ANALYSIS_SESSION_KEYS["sensitivity"] in at.session_state.filtered_state
+    payload = at.session_state[ANALYSIS_SESSION_KEYS["sensitivity"]]["payload"]
+    assert payload["colorimetry"] == routes.SPECTRAL_DELTA_E_COLORIMETRY
+    expected = delta_e2000([6.88786166, -8.19857934, -29.47810243], [25.87907296, 2.72016111, 3.22684688])
+    assert payload["rows"][0]["lower"]["delta_e2000"] == pytest.approx(expected, abs=2e-4)
     at = at.run(timeout=30)
     assert calls["series"] == 3
     next(item for item in at.slider if item.label == "高度 H (nm)").set_value(301.0)
