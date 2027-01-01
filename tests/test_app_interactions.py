@@ -503,11 +503,15 @@ def test_sensitivity_session_drift_stores_no_mutated_numeric_result(
     assert any("runtime sessions changed" in item.value for item in at.error)
 
 
-def test_mapping_session_drift_clears_snapshot_and_stores_no_cells(
-        monkeypatch, _offline_small_app):
+@pytest.mark.parametrize("mode", [
+    "return", "exception", "chained_note", "chained_note_with_engine_mutation", "ordinary",
+])
+def test_mapping_session_drift_clears_snapshot_and_stores_no_cells(monkeypatch, mode):
     import ml_module
+    import streamlit as st
     import ui_forward_routes as routes
     from ui_analysis_snapshots import ANALYSIS_SESSION_KEYS
+    from ui_engine_session import ENGINE_SESSION_KEY
 
     _disable_rcwa_registry(monkeypatch)
     monkeypatch.setitem(
@@ -515,56 +519,142 @@ def test_mapping_session_drift_clears_snapshot_and_stores_no_cells(
         ("TiO2 (anatase)", "SiO2 (fused silica)", "ml_surrogate"),
         (routes._ANALYTICAL_MAPPING_DOMAIN, "fixture generic mapping domain"),
     )
-    original = ml_module.predict_generic_spectrum
-    calls = {"perturbed": 0}
+    replay = False
+    cells = []
 
-    def mutate_map(d_nm, *args, **kwargs):
-        spectrum = original(d_nm, *args, **kwargs)
-        if float(d_nm) != 180.0:
-            calls["perturbed"] += 1
-            ml_module._ORT_SESSION = object()
-        return spectrum
+    def scripted_map(d_nm, h_nm, *args, **kwargs):
+        if replay and float(d_nm) != 181.0:
+            cells.append((float(d_nm), float(h_nm)))
+            if len(cells) == 1:
+                if mode in {"return", "exception"}:
+                    ml_module._ORT_SESSION = object()
+                if mode.startswith("chained_note"):
+                    if mode == "chained_note_with_engine_mutation":
+                        engine._last_material = "fixture-drift"
+                    cause = RuntimeError("underlying predictor failed")
+                    cause.__notes__ = [
+                        "model resource changed during bound operation: fixture predictor evidence"]
+                    raise RuntimeError("wrapped business error") from cause
+                if mode in {"ordinary", "exception"}:
+                    raise RuntimeError("scripted cell failure")
+        return np.ones(81)
 
-    monkeypatch.setattr(ml_module, "predict_generic_spectrum", mutate_map)
+    monkeypatch.setattr(ml_module, "predict_generic_spectrum", scripted_map)
     at = _run_app()
-    next(button for button in at.button
-         if button.label == "运行 / 加载当前 D-H 映射").click()
+    label = "运行 / 加载当前 D-H 映射"
+    _control(at, "button", label).click()
     at = at.run(timeout=30)
     key = ANALYSIS_SESSION_KEYS["mapping"]
+    old = at.session_state[key]
+    assert old["payload"]["status"] == "available"
 
-    assert len(at.exception) == 0
-    assert calls["perturbed"] >= 1
+    _control(at, "slider", "直径 D (nm)").set_value(181.0)
+    at = at.run(timeout=30)
+    assert at.session_state[key] == old
+    engine = at.session_state[ENGINE_SESSION_KEY]
+    previous_material = engine._last_material
+    st.cache_data.clear()
+    replay = True
+    _control(at, "button", label).click()
+    at = at.run(timeout=30)
+
+    assert not at.exception
+    if mode == "ordinary":
+        statuses = [cell["status"] for cell in at.session_state[key]["payload"]["cells"]]
+        assert len(cells) == 48
+        assert statuses[0] == "unavailable"
+        assert statuses[1:] == ["available"] * 47
+        return
+    assert len(cells) == 1
     assert key not in at.session_state.filtered_state
+    assert 'class="mapping-table-wrap"' not in _markdown_text(at)
     assert any("D-H 映射模型会话身份发生漂移" in item.value for item in at.error)
-    assert any("runtime sessions changed" in item.value for item in at.error)
+    reason = "fixture predictor evidence" if mode.startswith("chained_note") else "runtime sessions changed"
+    assert any(reason in item.value for item in at.error)
+    assert engine._last_material == previous_material
 
 
+@pytest.mark.parametrize("mode", ["exception", "exception_with_engine_mutation", "return", "ordinary"])
 def test_angle_session_drift_clears_snapshot_and_hides_export(
-        monkeypatch, _offline_small_app):
+        monkeypatch, _offline_small_app, mode):
+    import json
     import ml_module
+    import ui_forward_routes as routes
     from ui_analysis_snapshots import ANALYSIS_SESSION_KEYS
+    from ui_engine_session import ENGINE_SESSION_KEY
 
-    original = ml_module.predict_generic_spectrum
+    _disable_rcwa_registry(monkeypatch)
+    series = routes.evaluate_frozen_series
+    scanned = []
+    replay = False
+    in_scan = False
+    bound_session = None
+    wrong_session = object()
 
-    def mutate_angle(d_nm, h_nm, p_nm, angle_deg, *args, **kwargs):
-        spectrum = original(d_nm, h_nm, p_nm, angle_deg, *args, **kwargs)
-        if float(angle_deg) != 0.0:
-            ml_module._ORT_SESSION = object()
-        return spectrum
+    def scan_series(*args):
+        nonlocal in_scan
+        in_scan = True
+        try:
+            return series(*args)
+        finally:
+            in_scan = False
 
-    monkeypatch.setattr(ml_module, "predict_generic_spectrum", mutate_angle)
+    def scripted_spectrum(d_nm, h_nm, p_nm, angle_deg, *args, **kwargs):
+        nonlocal bound_session
+        a = float(angle_deg)
+        if replay and in_scan:
+            scanned.append(a)
+            if a == 0:
+                bound_session = ml_module._ORT_SESSION
+            if a == 5:
+                if mode != "ordinary":
+                    ml_module._ORT_SESSION = wrong_session
+                if mode == "exception_with_engine_mutation":
+                    engine._last_material = "fixture-drift"
+                if mode != "return":
+                    raise RuntimeError("scripted business failure")
+                return np.full(81, 0.25)
+            if a == 10:
+                if mode != "ordinary":
+                    assert ml_module._ORT_SESSION is wrong_session
+                return np.full(81, 0.25)
+            if a == 15 and mode != "ordinary":
+                ml_module._ORT_SESSION = bound_session
+        return np.ones(81)
+
+    monkeypatch.setattr(routes, "evaluate_frozen_series", scan_series)
+    monkeypatch.setattr(ml_module, "predict_generic_spectrum", scripted_spectrum)
     at = _run_app()
-    next(button for button in at.button
-         if button.label == "运行 / 加载当前入射角扫描").click()
-    _offline_small_app.clear()
+    label = "运行 / 加载当前入射角扫描"
+    _control(at, "button", label).click()
     at = at.run(timeout=30)
     key = ANALYSIS_SESSION_KEYS["angle"]
+    old = at.session_state[key]
+    assert old["payload"]["available_mask"] == [True] * 17
 
-    assert len(at.exception) == 0
+    replay = True
+    _control(at, "slider", "直径 D (nm)").set_value(181.0)
+    at = at.run(timeout=30)
+    assert at.session_state[key] == old
+    engine = at.session_state[ENGINE_SESSION_KEY]
+    previous_material = engine._last_material
+    _control(at, "button", label).click()
+    _offline_small_app.clear()
+    at = at.run(timeout=30)
+
+    assert not at.exception
+    if mode == "ordinary":
+        assert scanned == list(range(0, 81, 5))
+        exported = json.loads(_latest_download_data(_offline_small_app, "下载角扫 JSON"))["angle_scan"]
+        assert exported["available_mask"][:4] == [True, False, True, True]
+        return
+    assert scanned == [0, 5]
     assert key not in at.session_state.filtered_state
     assert any("角扫模型会话身份发生漂移" in item.value for item in at.error)
     assert any("runtime sessions changed" in item.value for item in at.error)
     assert not any(call["label"] == "下载角扫 JSON" for call in _offline_small_app)
+    assert engine._last_material == previous_material
+
 
 def test_fresh_fp_then_single_initializes_ready_preference_once(
         monkeypatch, _offline_small_app):

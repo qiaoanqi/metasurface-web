@@ -33,7 +33,7 @@ from ui_analysis_snapshots import (
 )
 from ui_model_resources import (
     BoundModelResource, ModelResourceDriftError, ModelResourceUnavailable,
-    bound_model_context, model_resource_drift_reason,
+    bound_model_context, exception_has_model_resource_drift, model_resource_drift_reason,
     get_bound_resource, register_first_resource, resource_lock,
     validate_bound_resource,
 )
@@ -1072,7 +1072,7 @@ def _analysis_model_artifact_version(context):
     return "not_applicable"
 
 
-def _bound_runtime_context(structure_type, route_id, material, substrate):
+def _bound_runtime_context(structure_type, route_id, material, substrate, *, guard_points=False):
     """Install one strong resource only for the duration of a preview/analysis call."""
     structure = str(structure_type)
     route = str(route_id)
@@ -1090,6 +1090,7 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             _dual_model_disk_identity,
             lambda: (getattr(ml_module, "_DUAL_ORT_SESSION", None),),
             _dual_resource_context_key(),
+            guard_points=guard_points,
         )
     if structure == "single" and route in {
         "ml_surrogate", "generic-fano-resmlp-v8-sub-onnx-only",
@@ -1108,6 +1109,7 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             _primary_model_disk_identity,
             lambda: (getattr(ml_module, "_ORT_SESSION", None),),
             _primary_resource_context_key(),
+            guard_points=guard_points,
         )
     if structure == "single" and route == "rcwa_surrogate":
         resource = _rcwa_runtime_binding
@@ -1135,8 +1137,9 @@ def _bound_runtime_context(structure_type, route_id, material, substrate):
             lambda: _rcwa_model_disk_identity(material, substrate),
             lambda: _current_rcwa_sessions(material, substrate),
             _rcwa_resource_context(material, substrate)[0],
+            guard_points=guard_points,
         )
-    return nullcontext(None)
+    return nullcontext(nullcontext if guard_points else None)
 
 
 def _rcwa_model_version(material, substrate):
@@ -2507,35 +2510,33 @@ def _forward_result(wavelengths, reflectance, provenance, *, rgb=None, error="")
 @st.cache_data(show_spinner=False)
 def _cached_mapping_forward(
     route_id, model_version, artifact_version, d_nm, h_nm, p_nm, material, substrate,
-    polarization, angle_deg, far_field, na, theta_obs,
+    polarization, angle_deg, far_field, na, theta_obs, *, _point_guard,
 ):
     """Evaluate one map point through the selected forward family only."""
     del model_version, artifact_version  # Both remain part of the Streamlit cache key.
     try:
-        if route_id == "rcwa_surrogate":
-            with _bound_runtime_context(
-                    "single", "rcwa_surrogate", material, substrate):
+        # Check the binding before Streamlit can cache the point's result.
+        with _point_guard():
+            if route_id == "rcwa_surrogate":
                 spectrum = _predict_rcwa_spectrum_strict(
                     d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
-            if spectrum is None:
-                return ForwardResult(None, None, None, {}, False, "RCWA 代理未返回光谱")
-            return _forward_result(ml_module.WL, spectrum, {})
-        if route_id == "ml_surrogate":
-            with _bound_runtime_context(
-                    "single", "ml_surrogate", material, substrate):
+                if spectrum is None:
+                    return ForwardResult(None, None, None, {}, False, "RCWA 代理未返回光谱")
+                return _forward_result(ml_module.WL, spectrum, {})
+            if route_id == "ml_surrogate":
                 spectrum = ml_module.predict_generic_spectrum(
                     d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
-            if spectrum is None:
-                return ForwardResult(None, None, None, {}, False, "通用 ML 代理未返回光谱")
-            return _forward_result(ml_module.WL, spectrum, {})
-        if route_id in {"lorentz_fano_fallback", "far_field_postprocessing"}:
-            wavelengths, reflectance = _cached_physical_forward(
-                d_nm, h_nm, p_nm, material, substrate, polarization, angle_deg,
-                0.0, 0.0, False, far_field, na, theta_obs)
-            return _forward_result(wavelengths, reflectance, {})
-    except (ModelResourceDriftError, ModelResourceUnavailable):
-        raise
+                if spectrum is None:
+                    return ForwardResult(None, None, None, {}, False, "通用 ML 代理未返回光谱")
+                return _forward_result(ml_module.WL, spectrum, {})
+            if route_id in {"lorentz_fano_fallback", "far_field_postprocessing"}:
+                wavelengths, reflectance = _cached_physical_forward(
+                    d_nm, h_nm, p_nm, material, substrate, polarization, angle_deg,
+                    0.0, 0.0, False, far_field, na, theta_obs)
+                return _forward_result(wavelengths, reflectance, {})
     except Exception as exc:
+        if exception_has_model_resource_drift(exc):
+            raise
         return ForwardResult(
             None, None, None, {}, False,
             f"映射路线求值失败: {type(exc).__name__}")
@@ -2560,6 +2561,8 @@ def _predict_rcwa_spectrum_strict(d_nm, h_nm, p_nm, angle_deg, polarization, mat
             spec = ml_module._ensemble_predict(material, substrate, x)
             return None if spec is None else np.clip(spec, 0, None)
     except Exception as exc:
+        if exception_has_model_resource_drift(exc):
+            raise
         logging.debug("strict RCWA surrogate failed: %s", exc)
     return None
 
@@ -4130,7 +4133,7 @@ with tab4:
                 _map_route, _map_model, _mapping_context.artifact_version,
                 geometry["d"], geometry["h"], geometry["p"],
                 _map_material, _map_substrate, _map_polarization, _map_angle,
-                _map_far_field, _map_na, _map_theta,
+                _map_far_field, _map_na, _map_theta, _point_guard=_guard_mapping_point,
             )
 
         _store_mapping_snapshot = True
@@ -4139,7 +4142,8 @@ with tab4:
                 analysis_engine_transaction(engine, st.session_state),
                 _bound_runtime_context(
                     _mapping_context.structure_type, _mapping_context.route_id,
-                    _mapping_context.material, _mapping_context.substrate),
+                    _mapping_context.material, _mapping_context.substrate,
+                    guard_points=True) as _guard_mapping_point,
             ):
                 _computed_cells = build_mapping_cells(
                     d_sample, h_sample, float(period),
@@ -4180,10 +4184,16 @@ with tab4:
             _store_mapping_snapshot = False
         except EngineStateMutationError as exc:
             logging.error("mapping engine mutation restored: %s", exc)
-            _mapping_payload = {
-                "status": "unavailable",
-                "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
-            }
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                st.session_state.pop(_mapping_context.session_key, None)
+                st.error(f"D-H 映射模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
+                _store_mapping_snapshot = False
+            else:
+                _mapping_payload = {
+                    "status": "unavailable",
+                    "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
+                }
         except Exception as exc:
             reason = model_resource_drift_reason(exc)
             if reason:
@@ -5422,45 +5432,46 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
         def _scan_at_angle(angle_deg):
             a = float(angle_deg)
             try:
-                if _scan_is_fp:
-                    if _scan_is_dbr:
-                        aw, ar = fp_dielectric_spectrum(
-                            _scan_geometry["T_nm"], _scan_geometry["center_wavelength_nm"],
-                            3, 5, a, _scan_polarization.startswith("TE"))
-                    else:
-                        aw, ar = fp_cavity_spectrum(
-                            _scan_geometry["T_nm"], a, _scan_polarization.startswith("TE"))
-                    return _forward_result(aw, ar, {})
-                if _scan_is_dual:
-                    if _scan_use_dual_ml:
-                        spec = ml_module.predict_dual_spectrum(
+                with _guard_angle_point():
+                    if _scan_is_fp:
+                        if _scan_is_dbr:
+                            aw, ar = fp_dielectric_spectrum(
+                                _scan_geometry["T_nm"], _scan_geometry["center_wavelength_nm"],
+                                3, 5, a, _scan_polarization.startswith("TE"))
+                        else:
+                            aw, ar = fp_cavity_spectrum(
+                                _scan_geometry["T_nm"], a, _scan_polarization.startswith("TE"))
+                        return _forward_result(aw, ar, {})
+                    if _scan_is_dual:
+                        if _scan_use_dual_ml:
+                            spec = ml_module.predict_dual_spectrum(
+                                _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
+                                _scan_geometry["D2_nm"], _scan_geometry["H2_nm"],
+                                _scan_geometry["P_nm"], a, _scan_polarization,
+                                _scan_material, _scan_substrate)
+                            return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
+                        aw, ar = _cached_physical_forward(
                             _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
-                            _scan_geometry["D2_nm"], _scan_geometry["H2_nm"],
+                            _scan_geometry["P_nm"], _scan_material, _scan_substrate,
+                            _scan_polarization, a, _scan_geometry["D2_nm"],
+                            _scan_geometry["H2_nm"], True, _scan_far_field,
+                            _scan_na, _scan_theta)
+                        return _forward_result(aw, ar, {})
+                    if _scan_use_generic:
+                        spec = ml_module.predict_generic_spectrum(
+                            _scan_geometry["D_nm"], _scan_geometry["H_nm"],
                             _scan_geometry["P_nm"], a, _scan_polarization,
                             _scan_material, _scan_substrate)
                         return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
                     aw, ar = _cached_physical_forward(
-                        _scan_geometry["D1_nm"], _scan_geometry["H1_nm"],
-                        _scan_geometry["P_nm"], _scan_material, _scan_substrate,
-                        _scan_polarization, a, _scan_geometry["D2_nm"],
-                        _scan_geometry["H2_nm"], True, _scan_far_field,
-                        _scan_na, _scan_theta)
-                    return _forward_result(aw, ar, {})
-                if _scan_use_generic:
-                    spec = ml_module.predict_generic_spectrum(
                         _scan_geometry["D_nm"], _scan_geometry["H_nm"],
-                        _scan_geometry["P_nm"], a, _scan_polarization,
-                        _scan_material, _scan_substrate)
-                    return _forward_result(ml_module.WL, spec, {}) if spec is not None else None
-                aw, ar = _cached_physical_forward(
-                    _scan_geometry["D_nm"], _scan_geometry["H_nm"],
-                    _scan_geometry["P_nm"], _scan_material, _scan_substrate,
-                    _scan_polarization, a, 0.0, 0.0, False,
-                    _scan_far_field, _scan_na, _scan_theta)
-                return _forward_result(aw, ar, {})
-            except (ModelResourceDriftError, ModelResourceUnavailable):
-                raise
+                        _scan_geometry["P_nm"], _scan_material, _scan_substrate,
+                        _scan_polarization, a, 0.0, 0.0, False,
+                        _scan_far_field, _scan_na, _scan_theta)
+                    return _forward_result(aw, ar, {})
             except Exception as exc:
+                if exception_has_model_resource_drift(exc):
+                    raise
                 logging.debug("angle scan at %s failed: %s", a, exc)
                 return None
 
@@ -5470,7 +5481,8 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 analysis_engine_transaction(engine, st.session_state),
                 _bound_runtime_context(
                     _angle_context.structure_type, _angle_context.route_id,
-                    _angle_context.material, _angle_context.substrate),
+                    _angle_context.material, _angle_context.substrate,
+                    guard_points=True) as _guard_angle_point,
             ):
                 _angle_route = FrozenSpectrumRoute(
                     scan_route_target, scan_route_target,
@@ -5511,10 +5523,16 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
             _store_angle_snapshot = False
         except EngineStateMutationError as exc:
             logging.error("angle scan engine mutation restored: %s", exc)
-            _angle_payload = {
-                "status": "unavailable",
-                "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
-            }
+            reason = model_resource_drift_reason(exc)
+            if reason:
+                st.session_state.pop(_angle_context.session_key, None)
+                st.error(f"角扫模型会话身份发生漂移；结果与导出已清除，本次未保存。{reason}")
+                _store_angle_snapshot = False
+            else:
+                _angle_payload = {
+                    "status": "unavailable",
+                    "reason": "会话引擎状态被分析修改；已恢复原状态，本次结果因完整性失败而作废",
+                }
         except Exception as exc:
             reason = model_resource_drift_reason(exc)
             if reason:

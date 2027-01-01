@@ -68,5 +68,7 @@ jobs:
           tests/test_app_interactions.py::test_white_reflector_uses_one_d65_point_and_swatch
           tests/test_app_interactions.py::test_gamut_routes_use_unclipped_d65_xy
           tests/test_app_interactions.py::test_sensitivity_session_drift_stores_no_mutated_numeric_result
+          tests/test_app_interactions.py::test_angle_session_drift_clears_snapshot_and_hides_export
+          tests/test_app_interactions.py::test_mapping_session_drift_clears_snapshot_and_stores_no_cells
       - run: python scripts/build_web_deployment_bundle.py
       - run: python scripts/smoke_web_bundle.py dist/ai_metasurface_web_bundle_v1.zip --exercise-assets

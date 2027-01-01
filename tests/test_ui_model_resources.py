@@ -144,6 +144,40 @@ def test_business_note_is_not_model_drift():
     assert model_resource_drift_reason(error) == ""
 
 
+@pytest.mark.parametrize("previous_notes", [None, ["previous valid note"]])
+def test_point_guard_preserves_error_and_deduplicates_nested_drift(previous_notes):
+    session = object()
+    ambient = object()
+    module = SimpleNamespace(session=ambient)
+    resource = _resource("generic", "sha256:A", session)
+    error = RuntimeError("business")
+    error.__notes__ = previous_notes
+    identity_calls = []
+
+    def disk_identity():
+        identity_calls.append(module.session)
+        return Identity(True, "sha256:A")
+
+    with pytest.raises(RuntimeError, match="business") as captured:
+        with bound_model_context(
+            resource, module, {"session": session}, disk_identity,
+            lambda: (module.session,), resource.context_key, guard_points=True,
+        ) as point_guard:
+            with point_guard():
+                assert module.session is session
+            with point_guard():
+                module.session = object()
+                raise error
+
+    assert captured.value is error
+    assert captured.traceback[-1].name == "test_point_guard_preserves_error_and_deduplicates_nested_drift"
+    assert error.__notes__ == (["previous valid note"] if previous_notes is not None else []) + [
+        "model resource changed during bound operation: runtime sessions changed during bound operation"]
+    assert model_resource_drift_reason(error) == "runtime sessions changed during bound operation"
+    assert module.session is ambient
+    assert identity_calls == [ambient, ambient]
+
+
 def test_session_mutation_then_business_error_preserves_error_and_restores_ambient():
     session_a = object()
     ambient_b = object()

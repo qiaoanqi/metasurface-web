@@ -231,8 +231,8 @@ def evaluate_mapping_cell(
     except Exception as exc:
         # Resource identity failures invalidate the entire frozen analysis;
         # they must reach the snapshot transaction instead of becoming a cell.
-        from ui_model_resources import ModelResourceUnavailable
-        if isinstance(exc, ModelResourceUnavailable):
+        from ui_model_resources import exception_has_model_resource_drift
+        if exception_has_model_resource_drift(exc):
             raise
         return MappingCellResult(
             "unavailable_execution", None, f"当前路线求值失败: {type(exc).__name__}", None)
