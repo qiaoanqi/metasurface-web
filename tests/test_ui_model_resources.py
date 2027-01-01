@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from types import SimpleNamespace
 import threading
 
@@ -128,25 +129,43 @@ def test_session_mutation_after_success_raises_drift_and_restores_ambient():
     assert module.session is ambient_b
 
 
+def _assert_business_error_drift_evidence(error, expected_note):
+    legacy_python = sys.version_info[:2] == (3, 10)
+    if legacy_python and not hasattr(error, "__notes__"):
+        pytest.xfail("Python 3.10 lacks Exception.add_note() / __notes__ for drift evidence")
+
+    assert any(expected_note in note for note in error.__notes__)
+    assert exception_has_model_resource_drift(error)
+    if legacy_python:
+        pytest.fail("Drift evidence unexpectedly passed on Python 3.10; remove the xfail guard")
+
+
 def test_session_mutation_then_business_error_preserves_error_and_restores_ambient():
     session_a = object()
     ambient_b = object()
     mutation_c = object()
     module = SimpleNamespace(session=ambient_b)
     resource = _resource("dual", "sha256:A", session_a)
+    original_error = RuntimeError("business")
+    observed_sessions = []
+
+    def current_sessions():
+        observed_sessions.append(module.session)
+        return (module.session,)
 
     with pytest.raises(RuntimeError, match="business") as captured:
         with bound_model_context(
             resource, module, {"session": session_a},
             lambda: Identity(True, "sha256:A"),
-            lambda: (module.session,), resource.context_key,
+            current_sessions, resource.context_key,
         ):
             module.session = mutation_c
-            raise RuntimeError("business")
+            raise original_error
 
+    assert captured.value is original_error
     assert module.session is ambient_b
-    assert any("runtime sessions changed" in note for note in captured.value.__notes__)
-    assert exception_has_model_resource_drift(captured.value)
+    assert observed_sessions == [session_a, mutation_c]
+    _assert_business_error_drift_evidence(captured.value, "runtime sessions changed")
 
 
 @pytest.mark.parametrize("business_error", [False, True])
@@ -165,15 +184,14 @@ def test_post_identity_callback_error_restores_ambient_and_preserves_business_er
         return Identity(True, "sha256:A")
 
     if business_error:
+        original_error = RuntimeError("business")
         with pytest.raises(RuntimeError, match="business") as captured:
             with bound_model_context(
                 resource, module, {"session": session}, identity,
                 lambda: (module.session,), resource.context_key,
             ):
-                raise RuntimeError("business")
-        assert any(
-            "identity post-check failed: ValueError" in note
-            for note in captured.value.__notes__)
+                raise original_error
+        assert captured.value is original_error
     else:
         with pytest.raises(
                 ModelResourceDriftError,
@@ -185,6 +203,9 @@ def test_post_identity_callback_error_restores_ambient_and_preserves_business_er
                 pass
 
     assert module.session is ambient
+    assert identity_calls["count"] == 2
+    if business_error:
+        _assert_business_error_drift_evidence(captured.value, "identity post-check failed: ValueError")
 
 
 def test_two_threads_with_distinct_bindings_are_serialized_without_cross_talk():

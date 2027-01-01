@@ -407,8 +407,8 @@ def run_controls(production_nG: int, production_Nxy: int) -> dict:
     harmonics = harmonics_for(production_nG, circle["P"])
     controls = {}
     for solver in ("grcwa", "thirdparty"):
-        def point(geometry, pol, empty=False):
-            if solver == "grcwa":
+        def point(geometry, pol, empty=False, _solver: str = solver):
+            if _solver == "grcwa":
                 return legacy.solve_grcwa_point(
                     geometry, pol, wavelength, production_nG, production_Nxy, empty=empty
                 )

@@ -111,10 +111,9 @@ Script: `closed_loop_validate.py`.
 
 ## 5. Manuscript
 
-- Source: `paper_oe.tex` (article class during development; Optica/OE template switch
-  pending advisor info). Compile: `pdflatex paper_oe.tex` twice.
-- Figures in `figures/`, PDF output `paper_oe.pdf`, synced copy `论文.pdf`
-  (MD5-verified identical after each locked revision).
+- Unpublished manuscript sources (`paper_oe.tex`, `paper_oe.pdf`, synced copy,
+  `figures/`, and Optica templates) have been moved out of this public web
+  repository into an offline private backup.
 
 ## 6. Verification commands
 

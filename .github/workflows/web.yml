@@ -1,9 +1,57 @@
 name: Competition web verification
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
 permissions:
   contents: read
 jobs:
-  web:
+  lint-and-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -r requirements-web.txt "pytest>=8,<10" "ruff>=0.12,<1"
+      - run: ruff check
+      - run: python scripts/audit_ui_architecture.py
+      - run: python scripts/verify_ui_release.py --root .
+      # Run pure web/UI/contract/supervisor tests without pulling research solver
+      # dependencies (grcwa). test_science_web_v2.py and the AppTest smoke check
+      # run in web-bundle with grcwa and restored assets.
+      - run: >-
+          pytest -q
+          --ignore=tests/test_app_interactions.py
+          --ignore=tests/test_science_web_v2.py
+          --ignore=tests/test_activate_replacement_pool.py
+          --ignore=tests/test_circular_control_v1.py
+          --ignore=tests/test_cross_solver_v2.py
+          --ignore=tests/test_cross_solver_validation.py
+          --ignore=tests/test_geometry_split_v1.py
+          --ignore=tests/test_joint_convergence.py
+          --ignore=tests/test_joint_convergence_v1_1.py
+          --ignore=tests/test_joint_convergence_v2.py
+          --ignore=tests/test_multifidelity_preregistration_recovery_v1.py
+          --ignore=tests/test_reference_budget_v2_audit_recovery.py
+          --ignore=tests/test_reference_budget_v2_retry.py
+          --ignore=tests/test_reference_budget_v4_memory_recovery.py
+          --ignore=tests/test_reference_budget_v4_memory_recovery_v2.py
+          --ignore=tests/test_reference_budget_v4_probe.py
+          --ignore=tests/test_reference_holdout.py
+          --ignore=tests/test_reference_holdout_launcher.py
+          --ignore=tests/test_reference_resolution_audit.py
+          --ignore=tests/test_reference_resolution_budget_v2.py
+          --ignore=tests/test_reference_resolution_budget_v4.py
+          --ignore=tests/test_reference_resolution_budget_v4_audit_recovery.py
+          --ignore=tests/test_reference_resolution_escalation.py
+          --ignore=tests/test_replacement_pool_runner.py
+
+  web-bundle:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -12,6 +60,6 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install -r requirements-web.txt pytest grcwa==0.1.2 huggingface_hub
       - run: python scripts/restore_web_assets.py
-      - run: python -m pytest -q tests/test_science_web_v2.py tests/test_competition_local_release.py tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
+      - run: pytest -q tests/test_science_web_v2.py tests/test_competition_local_release.py tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
       - run: python scripts/build_web_deployment_bundle.py
       - run: python scripts/smoke_web_bundle.py dist/ai_metasurface_web_bundle_v1.zip --exercise-assets

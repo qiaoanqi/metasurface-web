@@ -96,8 +96,8 @@ def comparison(results: dict, left: tuple[int, float], right: tuple[int, float])
     values = []
     rows = []
     for pol in POLS:
-        def lookup(config: int, step: float) -> dict:
-            return results[task_id(pol, (config, 1024), step)]
+        def lookup(config: int, step: float, _pol: str = pol) -> dict:
+            return results[task_id(_pol, (config, 1024), step)]
         a = lookup(*left)
         b = lookup(*right)
         value = float(v1.delta_e2000(

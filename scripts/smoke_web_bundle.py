@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -28,6 +29,12 @@ def main() -> int:
         with ZipFile(args.bundle) as archive:
             if archive.testzip() is not None:
                 raise RuntimeError("ZIP integrity test failed")
+            if "LICENSE" not in archive.namelist():
+                raise RuntimeError("Bundle is missing LICENSE")
+            manifest_files = json.loads(archive.read("RELEASE_MANIFEST.json"))["files"]
+            license_digest = hashlib.sha256(archive.read("LICENSE")).hexdigest().upper()
+            if manifest_files.get("LICENSE") != f"sha256:{license_digest}":
+                raise RuntimeError("Bundle LICENSE does not match RELEASE_MANIFEST.json")
             archive.extractall(root)
         log_path = root / "streamlit.log"
         err_path = root / "streamlit.err.log"

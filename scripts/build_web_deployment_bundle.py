@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 CORE_FILES = (
+    "LICENSE",
     "app.py", "preview_panel.py", "paper2_colorimetry.py", "scripts/audit_forward_mlp_v8_sub_conversion.py", "engine.py", "ccm.py", "color_utils.py", "fp_cavity.py",
     "ml_module.py", "rl_design.py", "torch_model.py", "requirements-web.txt",
     "ui_analysis_snapshots.py", "ui_benchmark_contracts.py", "ui_cie_contracts.py",

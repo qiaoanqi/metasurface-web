@@ -1,6 +1,6 @@
 {
   "schema": "competition-tio2-air-day-color-audit-v1",
-  "records_path": "C:\\Users\\A\\Desktop\\AI超表面结构色智能设计系统\\competition\\tio2_air_reference_records_v1.jsonl",
+  "records_path": "<LOCAL_REPO_ROOT>/competition/tio2_air_reference_records_v1.jsonl",
   "records_sha256": "01BD65E80DF2A3C55BD92316CCD7882CD050969057278DB885BD0EAE83BB8403",
   "source_records": 21088,
   "unique_full_input_identities": 21083,
