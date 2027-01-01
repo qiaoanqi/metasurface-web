@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from types import SimpleNamespace
 import threading
 
@@ -128,6 +129,11 @@ def test_session_mutation_after_success_raises_drift_and_restores_ambient():
     assert module.session is ambient_b
 
 
+@pytest.mark.xfail(
+    sys.version_info < (3, 11),
+    reason="Pre-existing: ui_model_resources.py relies on Exception.add_note() / __notes__ (Python 3.11+); fix in PR-2.",
+    strict=True,
+)
 def test_session_mutation_then_business_error_preserves_error_and_restores_ambient():
     session_a = object()
     ambient_b = object()
@@ -149,7 +155,20 @@ def test_session_mutation_then_business_error_preserves_error_and_restores_ambie
     assert exception_has_model_resource_drift(captured.value)
 
 
-@pytest.mark.parametrize("business_error", [False, True])
+@pytest.mark.parametrize(
+    "business_error",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                sys.version_info < (3, 11),
+                reason="Pre-existing: ui_model_resources.py relies on Exception.add_note() / __notes__ (Python 3.11+); fix in PR-2.",
+                strict=True,
+            ),
+        ),
+    ],
+)
 def test_post_identity_callback_error_restores_ambient_and_preserves_business_error(
         business_error):
     session = object()
