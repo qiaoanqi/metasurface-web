@@ -1582,29 +1582,36 @@ def test_default_available_result_card_matches_export_availability(
     monkeypatch.setattr(Axes, "plot", plot_spy)
     at = _run_app()
     text = _all_text(at)
-    labels = [element.label for element in at.get("download_button")]
+    labels = [element.label for element in at.sidebar.get("download_button")]
     assert len(at.exception) == 0
     assert _unexpected_warnings(at) == []
     assert "可用；颜色由该光谱计算" in text
-    assert "不可用；未用其它模型冒充" not in text
+    assert "不可用；未跨模型补数" not in text
     assert "下载光谱 CSV" in labels
     assert "下载当前结果 JSON" in labels
     downloads = _latest_download_names(_offline_small_app)
     assert downloads["下载光谱 CSV"] == "spectrum_single_D-180_H-300_P-400.csv"
     assert downloads["下载当前结果 JSON"] == "forward_single_D-180_H-300_P-400.json"
-    assert "使用顺序：输入目标颜色 → 调整结构 → 查看结果 → 导出记录" in text
-    assert any(
-        "下一步：查看“光谱”页核对输出" in element.value
-        for element in at.caption
+    assert [tab.label for tab in at.tabs] == ["预览", "逆设计", "图案", "映射", "光谱"]
+    preview, inverse, _, _, spectrum = at.tabs
+    assert inverse.color_picker(key="inverse_target_picker").label == "目标颜色"
+    assert _control(at.sidebar, "slider", "直径 D (nm)").value == 180.0
+    assert any(heading.value == "反射光谱 (380-780 nm)" for heading in spectrum.subheader)
+    assert any(heading.value == "导出" for heading in at.sidebar.subheader)
+    preview_markup = next(
+        element.value for element in preview.markdown
+        if '<div class="workbench">' in element.value
     )
+    assert "单柱结构示意" in preview_markup
+    assert 'aria-label="反射光谱，横轴为波长，单位纳米"' in preview_markup
+    for dimension in ("D <b>180</b> nm", "H <b>300</b> nm", "P <b>400</b> nm"):
+        assert dimension in preview_markup
     assert any(expander.label == "查看来源、边界与证据详情" for expander in at.expander)
     assert any(button.label == "加载完整审计详情" for button in at.button)
     assert "loaded_and_called" not in text
     assert "sha256=" not in text
     assert "论文2池 manifest" not in text
-    assert [tab.label for tab in at.tabs] == ["预览", "逆设计", "图案", "映射", "光谱"]
-    assert at.radio[0].options == ["单柱", "双柱", "FP 腔（Fabry-Pérot）"]
-    assert "结构：单柱；几何：D=180 nm, H=300 nm, P=400 nm" in text
+    assert at.sidebar.radio(key="structure_type_control").options == ["单柱", "双柱", "FP 腔"]
     assert "D=180 nm, H=300 nm, P=400 nm" in legend_labels
     payload = json.loads(_latest_download_data(
         _offline_small_app, "下载当前结果 JSON"))

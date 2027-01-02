@@ -70,6 +70,7 @@ jobs:
           pytest -v
           tests/test_science_web_v2.py::test_incidence_angle_is_in_radians_at_every_wavelength
           tests/test_competition_local_release.py
+          tests/test_app_interactions.py::test_default_available_result_card_matches_export_availability
           tests/test_app_interactions.py::test_ml_spectrum_validation_updates_source_and_exports
           tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
           tests/test_app_interactions.py::test_white_reflector_uses_one_d65_point_and_swatch
