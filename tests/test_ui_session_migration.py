@@ -7,7 +7,7 @@ from ui_session_migration import (
     ML_ACCEL_PREFERENCE_INITIALIZED_KEY,
     SESSION_MIGRATION_KEY, SESSION_MIGRATION_SCHEMA, SESSION_MIGRATION_VERSION,
     initialize_bool_preference_marker,
-    migrate_session_state, normalize_bool, normalize_enum, normalize_numeric,
+    migrate_session_state, normalize_bool, normalize_enum, normalize_numeric, restore_numeric_from_mirrors,
     set_bool_value, set_numeric_value, sync_bool_from_widget, sync_enum_from_widget,
     sync_bool_preference_from_widget, sync_numeric_from_widget,
 )
@@ -100,6 +100,21 @@ def test_numeric_callbacks_synchronize_both_directions_and_setter():
     assert state["d_val"] == state["d_slider"] == state["d_input"] == 350.0
     with pytest.raises(ValueError, match="unregistered"):
         sync_numeric_from_widget(state, NUMERIC, "unknown")
+
+
+def test_mirror_recovery_requires_agreement_before_restoring_any_key():
+    period = NumericControlSpec("p_val", ("p_slider", "p_input"), 200., 600., 400.)
+    state = {"d_val": 220., "d_slider": 190., "d_input": 190.,
+             "p_val": 500., "p_slider": 437.}
+    before = state.copy()
+    assert not restore_numeric_from_mirrors(state, (NUMERIC, period))
+    assert state == before
+    state["p_input"] = 420.
+    assert not restore_numeric_from_mirrors(state, (NUMERIC, period))
+    assert state["d_val"] == 220. and state["p_val"] == 500.
+    state["p_input"] = 437.
+    assert restore_numeric_from_mirrors(state, (NUMERIC, period))
+    assert state["d_val"] == 190. and state["p_val"] == 437.
 
 
 def test_enum_and_bool_callbacks_update_canonical_and_widget():

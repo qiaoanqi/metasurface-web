@@ -46,7 +46,7 @@ from ui_pattern_contracts import (
 from ui_session_migration import (
     BoolControlSpec, EnumControlSpec, NumericControlSpec,
     ML_ACCEL_PREFERENCE_INITIALIZED_KEY, initialize_bool_preference_marker,
-    migrate_session_state, set_bool_value, set_enum_value, set_numeric_value,
+    migrate_session_state, restore_numeric_from_mirrors, set_bool_value, set_enum_value, set_numeric_value,
     sync_bool_from_widget, sync_enum_from_widget, sync_numeric_from_widget,
     sync_bool_preference_from_widget,
 )
@@ -65,7 +65,7 @@ from ui_inverse_contracts import (
     candidate_parameter_updates, fp_search_cache_key,
     FP_INVERSE_ALGORITHM_VERSION as _FP_INVERSE_ALGORITHM_VERSION,
     invalidate_inverse_run, inverse_colorimetry_matches, inverse_context_fingerprint,
-    inverse_method_registry, inverse_run_matches, serialize_inverse_run,
+    inverse_method_registry, inverse_run_matches, load_fp_search_candidates, serialize_inverse_run,
 )
 from ui_benchmark_contracts import (
     BenchmarkRow,
@@ -291,6 +291,28 @@ def _load_audited_reference_sample() -> None:
     )
     st.session_state["_expand_reference_recheck_once"] = True
     _clear_inverse_results()
+
+# Streamlit runs callbacks from old widget metadata before entering the new
+# script. Those callbacks wrote canonical keys only. Recover their affected
+# keys from the mirrors before migration, widgets or forward analysis see them.
+_LEGACY_INVERSE_APPLY_CONTROLS = {
+    "apply_sg_result": ("single_d", "single_h", "period"),
+    "apply_gd_result": ("single_d", "single_h", "period"),
+    "apply_dual_gd_result": ("dual_d1", "dual_h1", "dual_d2", "dual_h2", "period"),
+    **{f"fp_apply_{rank}": ("fp_t", "fp_center") for rank in range(3)},
+}
+_legacy_controls = dict.fromkeys(st.session_state.get("_inverse_legacy_recovery", ()))
+for _key, _controls in _LEGACY_INVERSE_APPLY_CONTROLS.items():
+    if st.session_state.get(_key) is True:
+        _legacy_controls.update(dict.fromkeys(_controls))
+if _legacy_controls:
+    if not restore_numeric_from_mirrors(
+        st.session_state, [_NUMERIC_CONTROLS[name] for name in _legacy_controls],
+    ):
+        st.session_state["_inverse_legacy_recovery"] = tuple(_legacy_controls)
+        st.error("旧候选应用已失效。无法从控件恢复原参数，已暂停使用此会话的参数。")
+        st.stop()
+    st.session_state.pop("_inverse_legacy_recovery", None)
 
 initialize_bool_preference_marker(
     st.session_state, _BOOL_CONTROLS["ml_accel"],
@@ -1644,16 +1666,12 @@ def _store_inverse_run(context, method_id, method_label, candidates):
     return run
 
 
-def _apply_inverse_candidate(context, candidate_structure, parameters):
-    run = st.session_state.get("_inverse_run")
-    if not inverse_colorimetry_matches(st.session_state.get("_inverse_colorimetry")):
-        return
-    if not inverse_run_matches(run, context):
-        return
-    updates = candidate_parameter_updates(
-        context, candidate_structure, parameters)
-    for key, value in updates.items():
-        st.session_state[key] = value
+def _inverse_apply_key(candidate):
+    return "inverse_apply_v2_" + canonical_sha256([WEB_COLORIMETRY, candidate])
+
+
+def _render_inverse_apply_button(candidate):
+    st.button("应用此候选", key=_inverse_apply_key(candidate), use_container_width=True)
 
 
 def _candidate_context(structure_type, material, substrate, polarization, angle_deg,
@@ -1845,7 +1863,7 @@ def _render_inverse_context(context, route):
 
 def _render_inverse_candidate_card(rank, hex_value, rgb_value, de2000, params_text,
                                    contract, material, substrate, polarization, angle_deg,
-                                   apply_key=None, apply_callback=None):
+                                   apply_candidate=None):
     """Render a scan-friendly candidate card with technical details on demand."""
     rgb_text = ", ".join(str(int(v)) for v in rgb_value)
     card_color = "#2A1C12" if rank == 1 else "var(--bg-surface)"
@@ -1877,8 +1895,8 @@ def _render_inverse_candidate_card(rank, hex_value, rgb_value, de2000, params_te
             f"**上下文**：{material} / {substrate} · {polarization} · θ={float(angle_deg):.1f}°  \n"
             f"**边界**：{contract['boundary']}"
         )
-    if apply_key and apply_callback:
-        st.button("应用此候选", key=apply_key, on_click=apply_callback, use_container_width=True)
+    if apply_candidate is not None:
+        _render_inverse_apply_button(apply_candidate)
 
 
 st.title("超表面结构色设计")
@@ -3316,7 +3334,12 @@ with tab2:
         st.session_state.get("_inverse_context_initialized", False))
     _inverse_colorimetry_current = inverse_colorimetry_matches(
         st.session_state.get("_inverse_colorimetry"))
-    if _previous_inverse_run is not None and (
+    if not _inverse_colorimetry_current:
+        st.session_state.pop("fp_search_cache", None)
+    if _legacy_controls:
+        _clear_inverse_results()
+        st.info("旧候选应用已失效；已保留原控件参数，请重新搜索。")
+    elif _previous_inverse_run is not None and (
             not _inverse_colorimetry_current
             or invalidate_inverse_run(_previous_inverse_run, _inverse_context) is None):
         _clear_inverse_results()
@@ -3324,7 +3347,16 @@ with tab2:
         st.info(f"{_inverse_invalidation}；旧候选、应用按钮与导出已失效并隐藏。")
     elif not _context_was_initialized:
         _clear_inverse_results()
-        st.session_state.pop("_inverse_run", None)
+    elif _previous_inverse_run is not None and _previous_inverse_run.method_id in ("smart", "single", "dual", "fp"):
+        # Read the trigger after validating the current run and context, even
+        # if the search branch that rendered the button no longer runs.
+        for _clicked_candidate in _previous_inverse_run.candidates:
+            if st.session_state.get(_inverse_apply_key(_clicked_candidate)) is True:
+                for _parameter, _value in candidate_parameter_updates(
+                    _inverse_context, _clicked_candidate["structure_type"], _clicked_candidate["parameters"],
+                ).items():
+                    st.session_state[_parameter] = _value
+                st.rerun()
     st.session_state._inverse_context_initialized = True
     st.session_state["_inverse_colorimetry"] = WEB_COLORIMETRY
     _render_inverse_context(_inverse_context, _forward.provenance)
@@ -3452,17 +3484,13 @@ with tab2:
                     st.session_state._sg_de = float(de_sg)
                     st.session_state._sg_rgb = tuple(rc)
                     st.session_state._sg_candidates = result
-                    _store_inverse_run(
+                    _sg_run = _store_inverse_run(
                         _inverse_context, "smart", "智能网格",
                         _normalized_smart_candidates(_inverse_context, result))
                     st.success(f"🎯 智能网格完成 · 本次搜索排名第一 {hex_sg} · ΔE2000={de_sg:.1f}")
                     _sg_contract = _inverse_candidate_contract(
                         "smart_grid", material, substrate, polarization, angle
                     )
-                    def _apply_sg_cb():
-                        _apply_inverse_candidate(
-                            _inverse_context, "single",
-                            {"d": d_sg, "h": h_sg, "p": p_sg})
                     st.caption(f"目标色：{picker_hex} · RGB({target_r}, {target_g}, {target_b})")
                     st.caption("候选比较（同一材料 / 衬底 / 偏振 / 入射角）")
                     for idx, cand in enumerate(result[:3]):
@@ -3472,8 +3500,7 @@ with tab2:
                             idx + 1, c_hex, rgb_255(cand[2]),
                             cand[4], f"D={cb.diameter_nm:.1f}nm · H={cb.height_nm:.1f}nm · P={cb.period_nm:.1f}nm",
                             _sg_contract, material, substrate, polarization, angle,
-                            apply_key="apply_sg_result" if idx == 0 else None,
-                            apply_callback=_apply_sg_cb if idx == 0 else None,
+                            apply_candidate=_sg_run.candidates[0] if idx == 0 else None,
                         )
 
                     de2k_val = de_sg
@@ -3514,7 +3541,7 @@ with tab2:
                         _gd_method,
                         material, substrate, polarization, angle
                     )
-                    _store_inverse_run(
+                    _gd_run = _store_inverse_run(
                         _inverse_context, "single", "单柱梯度",
                         (build_inverse_candidate(
                             _inverse_context,
@@ -3540,12 +3567,8 @@ with tab2:
                         1, hex_gd, rc, de_gd,
                         f"D={d_gd:.1f}nm · H={h_gd:.1f}nm · P={p_gd:.1f}nm",
                         _gd_contract, material, substrate, polarization, angle,
+                        apply_candidate=_gd_run.candidates[0],
                     )
-                    def _apply_gd_cb():
-                        _apply_inverse_candidate(
-                            _inverse_context, "single",
-                            {"d": d_gd, "h": h_gd, "p": p_gd})
-                    st.button("应用此候选", on_click=_apply_gd_cb, key="apply_gd_result", use_container_width=True)
                     st.caption("✳️ 这是当前搜索返回的候选；如需继续探索，可用 RL 搜索或手动微调")
             except Exception as e:
                 logging.warning(f"app fallback: {e}")
@@ -3579,7 +3602,7 @@ with tab2:
                     _dual_contract = _inverse_candidate_contract(
                         "dual", material, substrate, polarization, angle
                     )
-                    _store_inverse_run(
+                    _dual_gd_run = _store_inverse_run(
                         _inverse_context, "dual", "双柱梯度",
                         (build_inverse_candidate(
                             _inverse_context,
@@ -3608,13 +3631,8 @@ with tab2:
                         1, hex_gd, rc, de_gd,
                         f"D1={d1_gd:.1f}nm · H1={h1_gd:.1f}nm · D2={d2_gd:.1f}nm · H2={h2_gd:.1f}nm · P={p_gd:.1f}nm",
                         _dual_contract, material, substrate, polarization, angle,
+                        apply_candidate=_dual_gd_run.candidates[0],
                     )
-                    def _apply_dual_gd_cb():
-                        _apply_inverse_candidate(
-                            _inverse_context, "dual",
-                            {"d1": d1_gd, "h1": h1_gd, "d2": d2_gd,
-                             "h2": h2_gd, "p": p_gd})
-                    st.button("应用此候选", on_click=_apply_dual_gd_cb, key="apply_dual_gd_result", use_container_width=True)
                     st.caption("✳️ 这是当前搜索返回的五参数候选；如需继续探索，可手动微调")
             except Exception as e:
                 logging.warning(f"app fallback: {e}")
@@ -3749,8 +3767,8 @@ with tab2:
             )
             if "fp_search_cache" not in st.session_state:
                 st.session_state.fp_search_cache = {}
-            if cache_key in st.session_state.fp_search_cache:
-                top3 = st.session_state.fp_search_cache[cache_key]
+            top3 = load_fp_search_candidates(st.session_state.fp_search_cache.get(cache_key))
+            if top3 is not None:
                 st.success(f"命中缓存，跳过重复计算 · 共 {len(st.session_state.fp_search_cache)} 组缓存")
             else:
                 target_rgb = np.array([fp_tr, fp_tg, fp_tb]) / 255.0
@@ -3807,15 +3825,18 @@ with tab2:
                     if len(top3) >= 3:
                         break
 
-                st.session_state.fp_search_cache[cache_key] = top3
+                st.session_state.fp_search_cache[cache_key] = {
+                    "colorimetry": WEB_COLORIMETRY,
+                    "candidates": tuple(top3),
+                }
                 status_text.caption(f"搜索完成! 粗扫 {total} + 精细 {len(fine_results)-3} 组")
 
-            if top3:
+            fp_candidates = _normalized_fp_candidates(_inverse_context, top3)
+            if fp_candidates:
                 _store_inverse_run(
-                    _inverse_context, "fp", "FP 腔搜索",
-                    _normalized_fp_candidates(_inverse_context, top3))
+                    _inverse_context, "fp", "FP 腔搜索", fp_candidates)
 
-            for rank, (de, wl, t, rgb) in enumerate(top3):
+            for candidate, (de, wl, t, rgb) in zip(fp_candidates, top3):
                 hex_c = rgb_to_hex(rgb)
                 r255, g255, b255 = rgb_255(rgb)
                 with st.container():
@@ -3823,15 +3844,8 @@ with tab2:
                     with c1:
                         st.markdown(f'<div style="width:50px;height:50px;background:{hex_c};border-radius:8px;"></div>', unsafe_allow_html=True)
                     with c2:
-                        st.markdown(f"**#{rank+1} {hex_c}** | ΔE2000={de:.1f} | λ₀={wl:.0f}nm T={t:.0f}nm | RGB({r255},{g255},{b255})")
-                        st.button(
-                            "应用此候选", key=f"fp_apply_{rank}",
-                            on_click=_apply_inverse_candidate,
-                            args=(
-                                _inverse_context, "fp",
-                                {"t": t, "center_wavelength": wl},
-                            ),
-                        )
+                        st.markdown(f"**#{candidate['rank']} {hex_c}** | ΔE2000={de:.1f} | λ₀={wl:.0f}nm T={t:.0f}nm | RGB({r255},{g255},{b255})")
+                        _render_inverse_apply_button(candidate)
 
     # The sole export renderer runs after every search branch, including FP.
     _render_inverse_exports(_inverse_context)

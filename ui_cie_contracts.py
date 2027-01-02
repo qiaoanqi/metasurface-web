@@ -196,6 +196,7 @@ def cie_colour_image(cx_h, cy_h, wl_h, white_xy):
     """Paint the schematic CIE background inside the explicitly closed locus."""
     from matplotlib.path import Path
 
+    wl_h = np.asarray(wl_h, dtype=float)
     cx_cl = np.append(cx_h, cx_h[0])
     cy_cl = np.append(cy_h, cy_h[0])
     lp = Path(np.column_stack([cx_cl, cy_cl]))

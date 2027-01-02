@@ -40,7 +40,7 @@ def test_cie_background_preserves_closed_mask_and_legacy_display_pixels():
     from color_utils import CIE_WAVELENGTHS, CIE_X, CIE_Y, CIE_Z
 
     locus = build_cie_plot_data(_available_forward(), CIE_X, CIE_Y, CIE_Z).spectral_locus_xy
-    rgb, mask = cie_colour_image(*locus.T, CIE_WAVELENGTHS, D65_WHITE_XY)
+    rgb, mask = cie_colour_image(*locus.T, CIE_WAVELENGTHS.tolist(), D65_WHITE_XY)
     x, y = np.meshgrid(np.linspace(0, 0.8, 750), np.linspace(0, 0.9, 750))
     closed_locus = PolygonPath(np.vstack([locus, locus[0]]))
     expected_mask = closed_locus.contains_points(

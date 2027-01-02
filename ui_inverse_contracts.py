@@ -220,6 +220,7 @@ def fp_search_cache_key(
     identity = {
         "context": asdict(context),
         "algorithm_version": str(algorithm_version),
+        "colorimetry": WEB_COLORIMETRY,
         "mirror_type": mirror,
         "coarse": {"wavelength_nm": [380, 780, 20], "thickness_nm": [50, 600, 20]},
         "fine": {"radius_nm": 18, "step_nm": 4},
@@ -251,6 +252,14 @@ def inverse_run_matches(run: InverseRun | None, context: InverseContext) -> bool
 def inverse_colorimetry_matches(version: Any) -> bool:
     """Require the current web colorimetry marker on saved inverse results."""
     return isinstance(version, str) and version == WEB_COLORIMETRY
+
+
+def load_fp_search_candidates(entry: Any) -> tuple[Any, ...] | None:
+    """Read only candidates stamped when their spectra were converted."""
+    if not isinstance(entry, Mapping) or not inverse_colorimetry_matches(entry.get("colorimetry")):
+        return None
+    candidates = entry.get("candidates")
+    return candidates if isinstance(candidates, tuple) else None
 
 
 def invalidate_inverse_run(
