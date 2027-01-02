@@ -327,3 +327,53 @@ def test_two_session_snapshot_mappings_never_share_records():
     state_b[current.session_key] = copy.deepcopy(state_a[current.session_key])
     state_b[current.session_key]["payload"]["rgb"][0][0] = 0.9
     assert state_a[current.session_key]["payload"]["rgb"][0][0] == 0.25
+
+
+def test_all_analysis_blocks_use_the_shared_engine_transaction():
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path("app.py").read_text(encoding="utf-8"))
+    transaction_withs = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.With)
+        and any(
+            isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Name)
+            and item.context_expr.func.id == "analysis_engine_transaction"
+            for item in node.items
+        )
+    ]
+    # Four lazy analysis blocks plus the isolated pattern-generation operation.
+    assert len(transaction_withs) == 5
+    restore_handlers = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler)
+        and isinstance(node.type, ast.Name)
+        and node.type.id == "EngineStateRestoreError"
+    ]
+    mutation_handlers = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler)
+        and isinstance(node.type, ast.Name)
+        and node.type.id == "EngineStateMutationError"
+    ]
+    assert len(restore_handlers) == 5
+    assert len(mutation_handlers) == 5
+    assert "capture_engine_state(engine)" not in Path("app.py").read_text(encoding="utf-8")
+    functions = {
+        node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
+    }
+    assert "artifact_version" in {
+        arg.arg for arg in functions["_cached_mapping_forward"].args.args
+    }
+    assert "artifact_version" in {
+        arg.arg for arg in functions["_load_model_difference_evaluator_cached"].args.args
+    }
+    cached_hash = functions["_ui_code_artifact_version"]
+    assert not any(
+        isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and decorator.func.attr in {"cache_data", "cache_resource"}
+        for decorator in cached_hash.decorator_list
+    )

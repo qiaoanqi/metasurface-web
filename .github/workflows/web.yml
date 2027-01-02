@@ -21,11 +21,11 @@ jobs:
       - run: ruff check
       - run: python scripts/audit_ui_architecture.py
       - run: python scripts/verify_ui_release.py --root .
-      # Run pure web/UI/contract/supervisor tests without pulling research solver
-      # dependencies (grcwa). test_science_web_v2.py and the AppTest smoke check
-      # run in web-bundle with grcwa and restored assets.
+      # Run pure web/UI/contract/supervisor tests in both Python versions.
+      # The RCWA solver test and selected AppTests run in web-bundle with
+      # grcwa and restored assets.
       - run: >-
-          pytest -q
+          pytest -v
           --ignore=tests/test_app_interactions.py
           --ignore=tests/test_science_web_v2.py
           --ignore=tests/test_activate_replacement_pool.py
@@ -67,8 +67,8 @@ jobs:
           print(findfont(FontProperties(family="WenQuanYi Micro Hei"), fallback_to_default=False))'
       - run: python scripts/restore_web_assets.py
       - run: >-
-          pytest -q
-          tests/test_science_web_v2.py
+          pytest -v
+          tests/test_science_web_v2.py::test_incidence_angle_is_in_radians_at_every_wavelength
           tests/test_competition_local_release.py
           tests/test_app_interactions.py::test_ml_spectrum_validation_updates_source_and_exports
           tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact

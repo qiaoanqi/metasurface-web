@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
+from paper2_colorimetry import spectrum_to_labels_d65
 from ui_cie_contracts import (
     D65_WHITE_XY,
     GamutSamples,
@@ -92,6 +93,14 @@ def test_unavailable_forward_has_no_current_point_or_fake_xy(monkeypatch):
     assert "unavailable" in point.reason
     assert plot.current.xy is None
     assert calls == {"rgb_to_xy": 0}
+
+
+def test_preview_uses_d65_and_checks_wavelength_order():
+    wl = np.arange(380, 781, 5)
+    r = np.linspace(0.05, 0.9, 81)
+    result = normalize_forward_result(wl, r, {})
+    np.testing.assert_allclose(result.rgb, spectrum_to_labels_d65(r)["srgb_display"])
+    assert not normalize_forward_result(wl[::-1], r, {}).spectrum_available
 
 
 def test_available_point_comes_from_the_canonical_spectrum():
