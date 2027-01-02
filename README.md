@@ -146,7 +146,7 @@ python scripts/smoke_web_bundle.py dist/ai_metasurface_web_bundle_v1.zip --exerc
 | 物理引擎 | Lorentz/Fano 共振 · CCM 耦合补偿 · 米氏散射 · FP 腔 TMM · 角谱远场传播 |
 | ML 加速 | ResMLP · ONNX Runtime · 运行时间随设备与路线变化 |
 | 逆设计 | 网格搜索 · Q-Learning RL · PyTorch 梯度优化 |
-| 色度学 | CIE 1931 · CIEDE2000 · sRGB · ConvexHull 色域 |
+| 色度学 | CIE 1931 2° 标准观察者 · D65 标准照明体 · 380–780 nm（5 nm 步长）· CIEDE2000 · sRGB · ConvexHull 色域 |
 | 前端 | Streamlit · Matplotlib · 内联 SVG 结构示意 |
 | 部署 | ONNX Runtime · Nginx + systemd + Streamlit |
 
