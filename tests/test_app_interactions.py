@@ -149,7 +149,7 @@ def test_white_reflector_uses_one_d65_point_and_swatch(monkeypatch, _offline_sma
     assert _latest_download_names(_offline_small_app)["下载色板 PNG"] == "swatch_ffffff.png"
 
 
-def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
+def test_gamut_routes_use_unclipped_d65_xy(monkeypatch, tmp_path):
     import sys
     from types import SimpleNamespace
     import fp_cavity
@@ -159,6 +159,28 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
     spectra = np.array([wl == 480, wl == 550, wl == 610, wl < 0], dtype=float)
     expected = np.array([[0.09129351, 0.13270204], [0.30160387, 0.69230769], [0.66576358, 0.33401065]])
     observed = []
+    sampled = {"lorentz_fano": 0, "dbr": 0, "ag": 0}
+    background_calls = []
+    source_reads = []
+
+    for name in cie._GAMUT_COLORIMETRY_SOURCES:
+        (tmp_path / name).write_bytes((cie._GAMUT_COLORIMETRY_ROOT / name).read_bytes())
+    monkeypatch.setattr(cie, "_GAMUT_COLORIMETRY_ROOT", tmp_path)
+
+    real_source_identity = cie.source_artifact_identity
+
+    def track_source_read(root, paths):
+        source_reads.append(paths)
+        return real_source_identity(root, paths)
+
+    monkeypatch.setattr(cie, "source_artifact_identity", track_source_read)
+    real_background = cie.cie_colour_image
+
+    def track_background(*args):
+        background_calls.append(True)
+        return real_background(*args)
+
+    monkeypatch.setattr(cie, "cie_colour_image", track_background)
 
     class Spectrum:
         def __init__(self, size):
@@ -174,13 +196,22 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
             return spectra[np.arange(self.size) % len(spectra)]
 
     torch_api = SimpleNamespace(tensor=np.asarray, zeros=np.zeros, float32=np.float32)
+
+    def lorentz_fano(d, *_args, **_kwargs):
+        sampled["lorentz_fano"] += 1
+        return Spectrum(len(d))
+
+    def fp_spectrum(route, t):
+        sampled[route] += 1
+        return wl, spectra[int(t - 50) // 10 % len(spectra)]
+
     monkeypatch.setitem(sys.modules, "torch_model", SimpleNamespace(
-        torch=torch_api, batch_lorentzian_spectrum=lambda d, *_args, **_kwargs: Spectrum(len(d)),
+        torch=torch_api, batch_lorentzian_spectrum=lorentz_fano,
     ))
     monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum",
-                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+                        lambda t, *_args, **_kwargs: fp_spectrum("dbr", t))
     monkeypatch.setattr(fp_cavity, "fp_cavity_spectrum",
-                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+                        lambda t, *_args, **_kwargs: fp_spectrum("ag", t))
     real_evaluate = cie.evaluate_gamut
 
     def record_evaluation(*args):
@@ -190,7 +221,9 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
 
     monkeypatch.setattr(cie, "evaluate_gamut", record_evaluation)
     at = _run_app()
-    assert not observed
+    assert not observed and not source_reads
+    assert background_calls == [True]
+    initial_counts = sampled.copy()
     _control(at, "checkbox", "显示模型路线色域对比图").check()
     at = at.run(timeout=30)
     assert not at.exception
@@ -199,6 +232,23 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
         assert result.available and result.warning
         for point in expected:
             assert np.min(np.max(np.abs(result.points_xy - point), axis=1)) < 1e-6
+
+    cold_counts = sampled.copy()
+    assert all(cold_counts[route] > before for route, before in initial_counts.items())
+    at = at.run(timeout=30)
+    assert not at.exception
+    assert sampled == cold_counts
+    assert len(source_reads) == 1
+
+    # Change only the bytes of the colour dependency. Keep the app, Streamlit
+    # cache, colour contract string and scenario in the same process.
+    with (tmp_path / "paper2_colorimetry.py").open("ab") as source:
+        source.write(b"\n# A later colorimetry revision\n")
+    at = at.run(timeout=30)
+    assert not at.exception
+    assert sampled == {route: 2 * count - initial_counts[route] for route, count in cold_counts.items()}
+    assert len(source_reads) == 2
+    assert background_calls == [True]
 
 
 def _disable_rcwa_registry(monkeypatch):
@@ -2149,6 +2199,45 @@ def test_target_change_invalidates_old_inverse_run_and_hides_actions(monkeypatch
     assert not any(button.label == "应用此候选" for button in at.button)
     assert not any("导出结果" in expander.label for expander in at.expander)
     assert any("旧候选、应用按钮与导出已失效" in item.value for item in at.info)
+
+
+@pytest.mark.parametrize("marker", ["missing", "mismatched", "current"])
+def test_fp_apply_callback_requires_current_colorimetry(marker, monkeypatch):
+    import fp_cavity
+    from ui_forward_routes import WEB_COLORIMETRY
+
+    wavelengths = np.linspace(380.0, 780.0, 81)
+    monkeypatch.setattr(
+        fp_cavity, "fp_dielectric_spectrum",
+        lambda *args, **kwargs: (wavelengths, np.ones_like(wavelengths)),
+    )
+    at = _run_app_with_session_state({
+        "structure_type": "fp", "fp_t_val": 320.0, "fp_target_wl": 540.0,
+    })
+    _control(at, "button", "开始搜索 · FP 腔搜索").click()
+    at = at.run(timeout=30)
+    assert not at.exception
+    apply = next(button for button in at.button if button.key == "fp_apply_0")
+    params = at.session_state["_inverse_run"].candidates[0]["parameters"]
+    before = (at.session_state["fp_t_val"], at.session_state["fp_target_wl"])
+    candidate = (params["t"], params["center_wavelength"])
+    assert all(old != new for old, new in zip(before, candidate))
+    assert at.session_state["_inverse_colorimetry"] == WEB_COLORIMETRY
+    if marker == "missing":
+        del at.session_state["_inverse_colorimetry"]
+    elif marker == "mismatched":
+        at.session_state["_inverse_colorimetry"] = "stale-colorimetry"
+
+    at = apply.click().run(timeout=30)
+    assert not at.exception
+    actual = (at.session_state["fp_t_val"], at.session_state["fp_target_wl"])
+    if marker == "current":
+        assert actual == candidate
+        assert not any("候选色度版本缺失或已变化" in item.value for item in at.info)
+    else:
+        assert actual == before
+        assert any("候选色度版本缺失或已变化" in item.value for item in at.info)
+        assert "_inverse_run" not in at.session_state
 
 
 def test_pattern_page_default_state_explains_limits_route_and_outputs():

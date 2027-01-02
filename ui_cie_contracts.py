@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import numpy as np
 
 from paper2_colorimetry import d65_white_xyz
-from ui_forward_routes import ForwardResult, reflectance_color_d65, xyz_to_spectral_xy
+from ui_analysis_snapshots import source_artifact_identity
+from ui_forward_routes import WEB_COLORIMETRY, ForwardResult, reflectance_color_d65, xyz_to_spectral_xy
 
 
 SRGB_TRIANGLE_XY = np.array(
@@ -15,6 +18,27 @@ SRGB_TRIANGLE_XY = np.array(
     dtype=float,
 )
 D65_WHITE_XY = tuple(xyz_to_spectral_xy(d65_white_xyz()))
+_GAMUT_COLORIMETRY_ROOT = Path(__file__).resolve().parent
+_GAMUT_COLORIMETRY_SOURCES = ("paper2_colorimetry.py", "color_utils.py", "ui_forward_routes.py")
+
+
+@lru_cache(maxsize=1)
+def _gamut_source_version(root: Path, source_stats: tuple) -> str:
+    """Memoize the content identity until a source's file metadata changes."""
+    return source_artifact_identity(root, _GAMUT_COLORIMETRY_SOURCES).version
+
+
+def gamut_colorimetry_cache_key() -> str:
+    """Return a stable colour contract and source identity for gamut samples."""
+    root = _GAMUT_COLORIMETRY_ROOT
+    source_stats = []
+    for name in _GAMUT_COLORIMETRY_SOURCES:
+        try:
+            stat = (root / name).stat()
+            source_stats.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        except OSError:
+            source_stats.append(None)
+    return f"{WEB_COLORIMETRY} / {_gamut_source_version(root, tuple(source_stats))}"
 
 
 @dataclass(frozen=True)

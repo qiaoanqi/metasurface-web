@@ -18,7 +18,7 @@ import ui_model_difference_contracts as model_difference_contracts
 from ui_fdtd_asset import resolve_fdtd_evidence
 from ui_cie_contracts import (
     D65_WHITE_XY, GamutSamples, build_cie_plot_data, cie_colour_image, evaluate_gamut,
-    forward_provenance_caption,
+    forward_provenance_caption, gamut_colorimetry_cache_key,
 )
 from ui_engine_session import (
     ENGINE_LIBRARY_KEY, ENGINE_SESSION_KEY,
@@ -64,7 +64,7 @@ from ui_inverse_contracts import (
     InverseContext, InverseRun, build_inverse_candidate,
     candidate_parameter_updates, fp_search_cache_key,
     FP_INVERSE_ALGORITHM_VERSION as _FP_INVERSE_ALGORITHM_VERSION,
-    invalidate_inverse_run, inverse_context_fingerprint,
+    invalidate_inverse_run, inverse_colorimetry_matches, inverse_context_fingerprint,
     inverse_method_registry, inverse_run_matches, serialize_inverse_run,
 )
 from ui_benchmark_contracts import (
@@ -1646,6 +1646,8 @@ def _store_inverse_run(context, method_id, method_label, candidates):
 
 def _apply_inverse_candidate(context, candidate_structure, parameters):
     run = st.session_state.get("_inverse_run")
+    if not inverse_colorimetry_matches(st.session_state.get("_inverse_colorimetry")):
+        return
     if not inverse_run_matches(run, context):
         return
     updates = candidate_parameter_updates(
@@ -3312,12 +3314,14 @@ with tab2:
     _previous_inverse_run = st.session_state.get("_inverse_run")
     _context_was_initialized = bool(
         st.session_state.get("_inverse_context_initialized", False))
+    _inverse_colorimetry_current = inverse_colorimetry_matches(
+        st.session_state.get("_inverse_colorimetry"))
     if _previous_inverse_run is not None and (
-            st.session_state.get("_inverse_colorimetry") != WEB_COLORIMETRY
+            not _inverse_colorimetry_current
             or invalidate_inverse_run(_previous_inverse_run, _inverse_context) is None):
         _clear_inverse_results()
-        st.session_state.pop("_inverse_run", None)
-        st.info("搜索上下文已变化；旧候选、应用按钮与导出已失效并隐藏。")
+        _inverse_invalidation = "搜索上下文已变化" if _inverse_colorimetry_current else "候选色度版本缺失或已变化"
+        st.info(f"{_inverse_invalidation}；旧候选、应用按钮与导出已失效并隐藏。")
     elif not _context_was_initialized:
         _clear_inverse_results()
         st.session_state.pop("_inverse_run", None)
@@ -4490,7 +4494,7 @@ with tab5:
     st.subheader("模型路线色域对比")
 
     @st.cache_data
-    def _lorentz_fano_gamut_points(material, substrate):
+    def _lorentz_fano_gamut_points(material, substrate, colorimetry_key):
         """Sample the declared Lorentz/Fano analytical approximation."""
         try:
             import torch_model as _tm
@@ -4531,7 +4535,7 @@ with tab5:
         return GamutSamples(np.asarray(xy_list, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
-    def _fp_dbr_gamut_points():
+    def _fp_dbr_gamut_points(colorimetry_key):
         """Sample the dielectric-mirror FP-TMM route."""
         from fp_cavity import fp_dielectric_spectrum
         pts = []
@@ -4550,7 +4554,7 @@ with tab5:
         return GamutSamples(np.asarray(pts, dtype=float).reshape(-1, 2), failed_samples)
 
     @st.cache_data
-    def _fp_ag_gamut_points():
+    def _fp_ag_gamut_points(colorimetry_key):
         """Sample the Ag-mirror FP-TMM route."""
         from fp_cavity import fp_cavity_spectrum
         pts = []
@@ -4574,18 +4578,21 @@ with tab5:
               "不是直接 RCWA、代理模型精度或实验色域。"),
     )
     if show_gamut:
+        _gamut_colorimetry_key = gamut_colorimetry_cache_key()
         with st.spinner("按声明路线计算色域采样（Lorentz/Fano approximation、FP-TMM）..."):
             gamut_results = [
                 evaluate_gamut(
                     "Lorentz/Fano analytical approximation", "TiO2 / SiO2",
                     lambda: _lorentz_fano_gamut_points(
-                        "TiO2 (anatase)", "SiO2 (fused silica)")),
+                        "TiO2 (anatase)", "SiO2 (fused silica)", _gamut_colorimetry_key)),
                 evaluate_gamut(
                     "Lorentz/Fano analytical approximation", "a-Si / SiO2",
                     lambda: _lorentz_fano_gamut_points(
-                        "a-Si (amorphous)", "SiO2 (fused silica)")),
-                evaluate_gamut("FP-TMM", "TiO2 cavity / SiO2 DBR", _fp_dbr_gamut_points),
-                evaluate_gamut("FP-TMM", "TiO2 cavity / Ag mirrors", _fp_ag_gamut_points),
+                        "a-Si (amorphous)", "SiO2 (fused silica)", _gamut_colorimetry_key)),
+                evaluate_gamut("FP-TMM", "TiO2 cavity / SiO2 DBR",
+                               lambda: _fp_dbr_gamut_points(_gamut_colorimetry_key)),
+                evaluate_gamut("FP-TMM", "TiO2 cavity / Ag mirrors",
+                               lambda: _fp_ag_gamut_points(_gamut_colorimetry_key)),
             ]
 
         for gamut_result in gamut_results:

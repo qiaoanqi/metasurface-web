@@ -11,6 +11,7 @@ import math
 from typing import Any, Iterable, Mapping
 
 from color_utils import rgb_255
+from ui_forward_routes import WEB_COLORIMETRY
 
 
 _STRUCTURES = {"single", "dual", "fp"}
@@ -245,6 +246,11 @@ def inverse_run_matches(run: InverseRun | None, context: InverseContext) -> bool
         and run.candidates
         and inverse_context_fingerprint(run.context) == inverse_context_fingerprint(context)
     )
+
+
+def inverse_colorimetry_matches(version: Any) -> bool:
+    """Require the current web colorimetry marker on saved inverse results."""
+    return isinstance(version, str) and version == WEB_COLORIMETRY
 
 
 def invalidate_inverse_run(
