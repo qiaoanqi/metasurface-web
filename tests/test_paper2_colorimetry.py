@@ -5,7 +5,9 @@ from pathlib import Path
 
 import numpy as np
 
+from color_utils import CIE_X, CIE_Y, CIE_Z
 from paper2_colorimetry import (
+    D65_SPD,
     WAVELENGTHS_NM,
     d65_white_xyz,
     label_provenance,
@@ -14,6 +16,48 @@ from paper2_colorimetry import (
     xyz_to_lab_d65,
 )
 from pipeline_supervisor import atomic_json, file_digest
+from ui_forward_routes import xyz_to_spectral_xy
+
+
+def _reference_d65_xyz(reflectance):
+    """Preserve the direct trapezoid evaluation used before precomputation."""
+    observer = np.column_stack((CIE_X, CIE_Y, CIE_Z))
+    normalization = np.trapezoid(D65_SPD * CIE_Y, WAVELENGTHS_NM)
+    weighted = reflectance[..., :, None] * D65_SPD[:, None] * observer
+    return np.trapezoid(weighted, WAVELENGTHS_NM, axis=-2) / normalization
+
+
+def _equivalence_spectra():
+    endpoints_and_blue = np.eye(WAVELENGTHS_NM.size)[[0, 20, -1]]
+    return np.vstack([
+        np.ones(81), np.zeros(81), endpoints_and_blue,
+        np.nextafter(endpoints_and_blue, -np.inf),
+        np.nextafter(np.ones(81), np.inf),
+        np.where((WAVELENGTHS_NM >= 440) & (WAVELENGTHS_NM <= 460), 1.0, -1e-12),
+        np.random.default_rng(20270101).random((400, 81)),
+    ])
+
+
+def test_precomputed_trapezoid_matches_direct_reference():
+    spectra = _equivalence_spectra()
+    for batch in (spectra, np.asfortranarray(spectra), spectra[::2], spectra.reshape(2, -1, 81)):
+        expected_xyz = _reference_d65_xyz(batch)
+        expected_xy = xyz_to_spectral_xy(expected_xyz)
+        expected_lab = xyz_to_lab_d65(expected_xyz)
+        actual = spectrum_to_labels_d65(batch)
+        actual_xy = xyz_to_spectral_xy(actual["xyz"])
+        np.testing.assert_array_equal(np.isnan(actual_xy), np.isnan(expected_xy))
+        for observed, expected in (
+            (actual["xyz"], expected_xyz), (actual_xy, expected_xy), (actual["lab"], expected_lab),
+        ):
+            valid = np.isfinite(expected)
+            assert np.max(np.abs(observed[valid] - expected[valid])) < 1e-13
+
+    np.testing.assert_array_equal(d65_white_xyz(), _reference_d65_xyz(np.ones(81)))
+    assert np.isnan(xyz_to_spectral_xy(spectrum_to_xyz_d65(spectra[1]))).all()
+    assert spectrum_to_xyz_d65(np.empty((0, 81))).shape == (0, 3)
+    assert not WAVELENGTHS_NM.flags.writeable
+    assert not D65_SPD.flags.writeable
 
 
 class Paper2D65ColorimetryTests(unittest.TestCase):

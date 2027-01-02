@@ -149,7 +149,7 @@ def test_white_reflector_uses_one_d65_point_and_swatch(monkeypatch, _offline_sma
     assert _latest_download_names(_offline_small_app)["下载色板 PNG"] == "swatch_ffffff.png"
 
 
-def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
+def test_gamut_routes_use_unclipped_d65_xy(monkeypatch, tmp_path):
     import sys
     from types import SimpleNamespace
     import fp_cavity
@@ -159,6 +159,28 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
     spectra = np.array([wl == 480, wl == 550, wl == 610, wl < 0], dtype=float)
     expected = np.array([[0.09129351, 0.13270204], [0.30160387, 0.69230769], [0.66576358, 0.33401065]])
     observed = []
+    sampled = {"lorentz_fano": 0, "dbr": 0, "ag": 0}
+    background_calls = []
+    source_reads = []
+
+    for name in cie._GAMUT_COLORIMETRY_SOURCES:
+        (tmp_path / name).write_bytes((cie._GAMUT_COLORIMETRY_ROOT / name).read_bytes())
+    monkeypatch.setattr(cie, "_GAMUT_COLORIMETRY_ROOT", tmp_path)
+
+    real_source_identity = cie.source_artifact_identity
+
+    def track_source_read(root, paths):
+        source_reads.append(paths)
+        return real_source_identity(root, paths)
+
+    monkeypatch.setattr(cie, "source_artifact_identity", track_source_read)
+    real_background = cie.cie_colour_image
+
+    def track_background(*args):
+        background_calls.append(True)
+        return real_background(*args)
+
+    monkeypatch.setattr(cie, "cie_colour_image", track_background)
 
     class Spectrum:
         def __init__(self, size):
@@ -174,13 +196,22 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
             return spectra[np.arange(self.size) % len(spectra)]
 
     torch_api = SimpleNamespace(tensor=np.asarray, zeros=np.zeros, float32=np.float32)
+
+    def lorentz_fano(d, *_args, **_kwargs):
+        sampled["lorentz_fano"] += 1
+        return Spectrum(len(d))
+
+    def fp_spectrum(route, t):
+        sampled[route] += 1
+        return wl, spectra[int(t - 50) // 10 % len(spectra)]
+
     monkeypatch.setitem(sys.modules, "torch_model", SimpleNamespace(
-        torch=torch_api, batch_lorentzian_spectrum=lambda d, *_args, **_kwargs: Spectrum(len(d)),
+        torch=torch_api, batch_lorentzian_spectrum=lorentz_fano,
     ))
     monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum",
-                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+                        lambda t, *_args, **_kwargs: fp_spectrum("dbr", t))
     monkeypatch.setattr(fp_cavity, "fp_cavity_spectrum",
-                        lambda t, *_args, **_kwargs: (wl, spectra[int(t - 50) // 10 % len(spectra)]))
+                        lambda t, *_args, **_kwargs: fp_spectrum("ag", t))
     real_evaluate = cie.evaluate_gamut
 
     def record_evaluation(*args):
@@ -190,7 +221,9 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
 
     monkeypatch.setattr(cie, "evaluate_gamut", record_evaluation)
     at = _run_app()
-    assert not observed
+    assert not observed and not source_reads
+    assert background_calls == [True]
+    initial_counts = sampled.copy()
     _control(at, "checkbox", "显示模型路线色域对比图").check()
     at = at.run(timeout=30)
     assert not at.exception
@@ -199,6 +232,23 @@ def test_gamut_routes_use_unclipped_d65_xy(monkeypatch):
         assert result.available and result.warning
         for point in expected:
             assert np.min(np.max(np.abs(result.points_xy - point), axis=1)) < 1e-6
+
+    cold_counts = sampled.copy()
+    assert all(cold_counts[route] > before for route, before in initial_counts.items())
+    at = at.run(timeout=30)
+    assert not at.exception
+    assert sampled == cold_counts
+    assert len(source_reads) == 1
+
+    # Change only the bytes of the colour dependency. Keep the app, Streamlit
+    # cache, colour contract string and scenario in the same process.
+    with (tmp_path / "paper2_colorimetry.py").open("ab") as source:
+        source.write(b"\n# A later colorimetry revision\n")
+    at = at.run(timeout=30)
+    assert not at.exception
+    assert sampled == {route: 2 * count - initial_counts[route] for route, count in cold_counts.items()}
+    assert len(source_reads) == 2
+    assert background_calls == [True]
 
 
 def _disable_rcwa_registry(monkeypatch):
@@ -2149,6 +2199,325 @@ def test_target_change_invalidates_old_inverse_run_and_hides_actions(monkeypatch
     assert not any(button.label == "应用此候选" for button in at.button)
     assert not any("导出结果" in expander.label for expander in at.expander)
     assert any("旧候选、应用按钮与导出已失效" in item.value for item in at.info)
+
+
+@pytest.mark.parametrize("marker", ["missing", "mismatched", "current"])
+def test_fp_apply_requires_current_colorimetry(marker, monkeypatch):
+    import fp_cavity
+    from ui_forward_routes import WEB_COLORIMETRY
+
+    wavelengths = np.linspace(380.0, 780.0, 81)
+    monkeypatch.setattr(
+        fp_cavity, "fp_dielectric_spectrum",
+        lambda *args, **kwargs: (wavelengths, np.ones_like(wavelengths)),
+    )
+    at = _run_app_with_session_state({
+        "structure_type": "fp", "fp_t_val": 320.0, "fp_target_wl": 540.0,
+    })
+    _control(at, "button", "开始搜索 · FP 腔搜索").click()
+    at = at.run(timeout=30)
+    assert not at.exception
+    apply = next(button for button in at.button if button.label == "应用此候选")
+    assert apply.key.startswith("inverse_apply_v2_")
+    metadata = at.session_state._state._new_widget_state.widget_metadata[apply.id]
+    assert metadata.callback is None
+    params = at.session_state["_inverse_run"].candidates[0]["parameters"]
+    before = (at.session_state["fp_t_val"], at.session_state["fp_target_wl"])
+    candidate = (params["t"], params["center_wavelength"])
+    assert all(old != new for old, new in zip(before, candidate))
+    assert at.session_state["_inverse_colorimetry"] == WEB_COLORIMETRY
+    if marker == "missing":
+        del at.session_state["_inverse_colorimetry"]
+    elif marker == "mismatched":
+        at.session_state["_inverse_colorimetry"] = "stale-colorimetry"
+
+    at = apply.click().run(timeout=30)
+    assert not at.exception
+    actual = (at.session_state["fp_t_val"], at.session_state["fp_target_wl"])
+    if marker == "current":
+        assert actual == candidate
+        assert not any("候选色度版本缺失或已变化" in item.value for item in at.info)
+    else:
+        assert actual == before
+        assert any("候选色度版本缺失或已变化" in item.value for item in at.info)
+        assert "_inverse_run" not in at.session_state
+
+
+@pytest.mark.parametrize(("marker", "missing"), [
+    ("missing", ()), ("mismatched", ()),
+    ("missing", ("fp_center_input",)), ("missing", ("fp_center_input", "fp_center_slider")),
+])
+def test_legacy_fp_click_on_first_updated_script_preserves_geometry(marker, missing, monkeypatch):
+    import asyncio
+    from pathlib import Path
+
+    import fp_cavity
+    from starlette.applications import Starlette
+    from streamlit.proto.WidgetStates_pb2 import WidgetStates
+    from streamlit.runtime.media_file_manager import MediaFileManager
+    from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
+    from streamlit.runtime.scriptrunner.script_cache import ScriptCache
+    from streamlit.runtime.state.session_state import SessionState
+    from streamlit.testing.v1 import app_test
+    from streamlit.web.server.starlette.starlette_routes import create_media_routes
+
+    # AppTest normally creates a new media store for every click. Keep the real
+    # manager across clicks, and send ASGI GETs to Streamlit's real media route.
+    storage = MemoryMediaFileStorage("/media")
+    manager = MediaFileManager(storage)
+    media_app = Starlette(routes=create_media_routes(storage, None))
+    monkeypatch.setattr(app_test, "MediaFileManager", lambda _storage: manager)
+
+    def get_media(url):
+        messages = []
+
+        async def receive():
+            return {"type": "http.request"}
+
+        async def send(message):
+            messages.append(message)
+
+        asyncio.run(media_app({"type": "http", "method": "GET", "path": url, "headers": []}, receive, send))
+        return messages[0]["status"], b"".join(m["body"] for m in messages if m["type"] == "http.response.body")
+
+    urls = []
+    after_pass = []
+
+    class MediaTrackingRunner(app_test.LocalScriptRunner):
+        def _on_script_finished(self, *args):
+            super()._on_script_finished(*args)
+            if urls:
+                after_pass.append([get_media(url) for url in urls])
+
+    monkeypatch.setattr(app_test, "LocalScriptRunner", MediaTrackingRunner)
+
+    # Freeze the old callback and how it was registered. Execute it through
+    # Streamlit, keeping the same widget ID, metadata and session for the edit.
+    legacy = '''
+import streamlit as st
+from ui_inverse_contracts import (
+    InverseContext, InverseRun, build_inverse_candidate, candidate_parameter_updates,
+    inverse_run_matches, serialize_inverse_run,
+)
+
+context = InverseContext("fp", "TiO2", "SiO2", "TE", 0, (128, 200, 255), "#80C8FF", "fp_tmm", "tmm", True)
+parameters = {"t": 216., "center_wavelength": 601.}
+candidate = build_inverse_candidate(
+    context, method_id="fp", method_label="FP 腔搜索", rank=1, structure_type="fp",
+    candidate_context={"structure_type": "fp", "material": "TiO2", "substrate": "SiO2", "polarization": "TE",
+                       "angle_deg": 0.}, route_id="fp_tmm", route_label="FP", model_version="legacy",
+    boundary="fixture", parameters=parameters, predicted_rgb=(0.8, 0.1, 0.2), delta_e2000=0.,
+)
+run = InverseRun.create(context, "fp", "FP 腔搜索", [candidate])
+st.session_state["_inverse_run"] = run
+st.session_state["fp_search_cache"] = {"legacy": [candidate]}
+exports = serialize_inverse_run(run, context)
+st.download_button("💾 导出逆设计 CSV", exports.csv_text, file_name="legacy.csv", mime="text/csv")
+st.download_button("💾 导出逆设计 JSON", exports.json_text, file_name="legacy.json", mime="application/json")
+st.slider("Legacy thickness", 50., 600., 320., key="fp_t_slider")
+st.number_input("Legacy thickness input", 50., 600., 320., key="fp_t_input")
+st.slider("Legacy center", 380., 780., 540., key="fp_center_slider")
+st.number_input("Legacy center input", 380., 780., 540., key="fp_center_input")
+
+def _apply_inverse_candidate(context, candidate_structure, parameters):
+    run = st.session_state.get("_inverse_run")
+    if not inverse_run_matches(run, context):
+        return
+    updates = candidate_parameter_updates(context, candidate_structure, parameters)
+    for key, value in updates.items():
+        st.session_state[key] = value
+
+st.button("应用此候选", key="fp_apply_0", on_click=_apply_inverse_candidate,
+          args=(context, "fp", parameters))
+'''
+    load_script = ScriptCache.get_bytecode
+
+    def load_legacy(self, path):
+        return compile(legacy, path, "exec") if Path(path).name == "app.py" else load_script(self, path)
+
+    monkeypatch.setattr(ScriptCache, "get_bytecode", load_legacy)
+    at = _run_app_with_session_state({
+        "structure_type": "fp", "fp_t_val": 320., "fp_target_wl": 540.,
+        "_inverse_context_initialized": True, "inverse_target_picker": "#8642aa",
+    })
+    assert not at.exception
+    if marker == "mismatched":
+        at.session_state["_inverse_colorimetry"] = "stale-colorimetry"
+    old_button = at.button(key="fp_apply_0")
+    old_metadata = at.session_state._state._new_widget_state.widget_metadata[old_button.id]
+    assert old_metadata.callback.__name__ == "_apply_inverse_candidate"
+
+    events = []
+    write_state = SessionState.__setitem__
+
+    def record_write(self, key, value):
+        if key in ("fp_t_val", "fp_target_wl"):
+            events.append((key, value))
+        write_state(self, key, value)
+
+    def spectrum(t, center, *args):
+        events.append(("spectrum", (float(t), float(center))))
+        return np.arange(380., 781., 5.), np.ones(81)
+
+    monkeypatch.setattr(SessionState, "__setitem__", record_write)
+    monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum", spectrum)
+    monkeypatch.setattr(ScriptCache, "get_bytecode", load_script)
+
+    def download_urls():
+        return [item.proto.url for item in at.get("download_button") if "导出逆设计" in item.proto.label]
+
+    urls[:] = download_urls()
+    before = [get_media(url) for url in urls]
+    assert len(before) == 2 and all(status == 200 and b"216.0" in body for status, body in before)
+    assert at.session_state._state._new_widget_state.widget_metadata[old_button.id] is old_metadata
+    old_button.click()
+    state = at.session_state._state
+    omitted_ids = {state._key_id_mapper.get_id_from_key(key) for key in missing}
+    incoming = WidgetStates()
+    incoming.widgets.extend(w for w in at._tree.get_widget_states().widgets if w.id not in omitted_ids)
+    for key in missing:
+        del at.session_state[key]
+    at._run(incoming, timeout=30)
+    assert not at.exception
+    assert len(after_pass) == 2 and after_pass[0] == before
+    assert [status for status, _ in after_pass[1]] == [404, 404]
+    assert [get_media(url)[0] for url in urls] == [404, 404]
+    assert events[:2] == [("fp_t_val", 216.), ("fp_target_wl", 601.)]
+    assert not download_urls()
+    assert "_inverse_run" not in at.session_state and "fp_search_cache" not in at.session_state
+    assert "_inverse_legacy_notice" not in at.session_state
+    assert sum("旧候选应用" in item.value and "已失效" in item.value for item in at.info) == 1
+
+    if missing:
+        assert not any(key == "spectrum" for key, _ in events)
+        for stale_key in ("_inverse_context_initialized", "_inverse_colorimetry", "fp_t_val", "fp_target_wl",
+                          "fp_t_slider", "fp_t_input", "fp_center_slider", "fp_center_input"):
+            assert stale_key not in at.session_state
+        assert not at.number_input
+        after_pass.clear()
+        at.run(timeout=30)
+        assert len(after_pass) == 1 and not at.info
+        assert not any(key == "spectrum" for key, _ in events)
+        after_pass.clear()
+        _control(at, "button", "重置会话选参").click().run(timeout=30)
+        assert not at.exception
+        assert len(after_pass) == 2
+        assert "_inverse_legacy_paused_controls" not in at.session_state
+        assert "_inverse_run" not in at.session_state and "fp_search_cache" not in at.session_state
+        assert (at.number_input(key="fp_t_input").value, at.number_input(key="fp_center_input").value) == (200., 450.)
+        assert [value for key, value in events if key == "spectrum"] == [(200., 450.)]
+        assert at.session_state["inverse_target_picker"].lower() == "#8642aa"
+        if len(missing) == 1:
+            _control(at, "button", "开始搜索 · FP 腔搜索").click().run(timeout=30)
+            assert not at.exception
+            assert len(download_urls()) == 2 and [get_media(url)[0] for url in download_urls()] == [200, 200]
+            assert [get_media(url)[0] for url in urls] == [404, 404]
+        return
+
+    assert [value for key, value in events if key == "spectrum"] == [(320., 540.)]
+    assert (at.session_state["fp_t_val"], at.session_state["fp_target_wl"]) == (320., 540.)
+    assert (at.number_input(key="fp_t_input").value, at.number_input(key="fp_center_input").value) == (320., 540.)
+    at.number_input(key="fp_t_input").set_value(350.)
+    at.number_input(key="fp_center_input").set_value(570.)
+    at.run(timeout=30)
+    assert not at.exception
+    assert (at.session_state["fp_t_val"], at.session_state["fp_target_wl"]) == (350., 570.)
+    assert events[-1] == ("spectrum", (350., 570.))
+    assert not any("旧候选应用已失效" in item.value for item in at.info)
+
+    if marker == "missing":
+        # An independent legacy event in the same session can schedule one
+        # new cleanup rerun after the earlier one consumed its notice.
+        monkeypatch.setattr(ScriptCache, "get_bytecode", load_legacy)
+        at.run(timeout=30)
+        assert not at.exception
+        urls[:] = download_urls()
+        assert len(urls) == 2 and [get_media(url)[0] for url in urls] == [200, 200]
+        after_pass.clear()
+        monkeypatch.setattr(ScriptCache, "get_bytecode", load_script)
+        at.button(key="fp_apply_0").click().run(timeout=30)
+        assert not at.exception
+        assert len(after_pass) == 2 and [get_media(url)[0] for url in urls] == [404, 404]
+
+
+@pytest.mark.parametrize("damage", [
+    "page-missing", "page-mismatch", "old-key", "bare-entry", "untagged", "wrong-entry-version",
+])
+def test_fp_stale_search_cache_requires_fresh_candidates(damage, monkeypatch, _offline_small_app):
+    from dataclasses import asdict
+    import json
+
+    import fp_cavity
+    import ui_inverse_contracts as inverse
+    from ui_forward_routes import WEB_COLORIMETRY
+
+    calls = []
+
+    def spectrum(t, center, *args):
+        calls.append((float(t), float(center)))
+        return np.arange(380., 781., 5.), np.ones(81)
+
+    monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum", spectrum)
+    at = _run_app_with_session_state({
+        "structure_type": "fp", "fp_t_val": 320., "fp_target_wl": 540.,
+    })
+
+    def search():
+        before = len(calls)
+        _control(at, "button", "开始搜索 · FP 腔搜索").click().run(timeout=30)
+        assert not at.exception
+        return len(calls) - before
+
+    assert search() == 889
+    key, = at.session_state["fp_search_cache"]
+    entry = at.session_state["fp_search_cache"][key]
+    assert entry["colorimetry"] == WEB_COLORIMETRY
+    context = at.session_state["_inverse_run"].context
+    baseline = json.loads(_latest_download_data(_offline_small_app, "💾 导出逆设计 JSON"))
+    assert search() == 1
+    assert any("命中缓存" in item.value for item in at.success)
+
+    stale = ((0., 601., 216., (0.8, 0.1, 0.2)),)
+    if damage == "old-key":
+        legacy_identity = {
+            "context": asdict(context), "algorithm_version": inverse.FP_INVERSE_ALGORITHM_VERSION,
+            "mirror_type": context.fp_mirror_type,
+            "coarse": {"wavelength_nm": [380, 780, 20], "thickness_nm": [50, 600, 20]},
+            "fine": {"radius_nm": 18, "step_nm": 4}, "tmm": {"n_pairs": 3, "layers": 5},
+        }
+        old_key = hashlib.sha256(json.dumps(
+            legacy_identity, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+        ).encode()).hexdigest()
+        assert old_key != key
+        with monkeypatch.context() as version_change:
+            version_change.setattr(inverse, "WEB_COLORIMETRY", "future-colorimetry")
+            future_key = inverse.fp_search_cache_key(context, mirror_type=context.fp_mirror_type)
+        assert future_key != key
+        at.session_state["fp_search_cache"] = {old_key: list(stale)}
+    elif damage == "bare-entry":
+        at.session_state["fp_search_cache"] = {key: list(stale)}
+    elif damage == "untagged":
+        at.session_state["fp_search_cache"] = {key: {"candidates": stale}}
+    elif damage == "wrong-entry-version":
+        at.session_state["fp_search_cache"] = {key: {"colorimetry": "stale-colorimetry", "candidates": stale}}
+    elif damage == "page-missing":
+        at.session_state["fp_search_cache"] = {key: {"colorimetry": WEB_COLORIMETRY, "candidates": stale}}
+        del at.session_state["_inverse_colorimetry"]
+    else:
+        at.session_state["fp_search_cache"] = {key: {"colorimetry": WEB_COLORIMETRY, "candidates": stale}}
+        at.session_state["_inverse_colorimetry"] = "stale-colorimetry"
+
+    assert search() == 889
+    assert not any("命中缓存" in item.value for item in at.success)
+    new_entry = at.session_state["fp_search_cache"][key]
+    assert new_entry is not entry and new_entry["colorimetry"] == WEB_COLORIMETRY
+    exported = json.loads(_latest_download_data(_offline_small_app, "💾 导出逆设计 JSON"))
+    assert exported == baseline
+    params = exported["candidates"][0]["parameters"]
+    assert (params["t"], params["center_wavelength"]) != (216., 601.)
+    next(button for button in at.button if button.label == "应用此候选").click().run(timeout=30)
+    assert not at.exception
+    assert (at.session_state["fp_t_val"], at.session_state["fp_target_wl"]) == (params["t"], params["center_wavelength"])
 
 
 def test_pattern_page_default_state_explains_limits_route_and_outputs():

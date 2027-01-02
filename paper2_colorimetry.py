@@ -40,12 +40,15 @@ D65_SPD = np.array([
     66.80540, 65.09410, 63.38280,
 ], dtype=np.float64)
 
-_CMF = np.stack([CIE_X, CIE_Y, CIE_Z], axis=-1).astype(np.float64)
+_CMF_BY_CHANNEL = np.stack([CIE_X, CIE_Y, CIE_Z]).astype(np.float64)
+_TRAPEZOID_WIDTHS_NM = np.diff(WAVELENGTHS_NM)
 _NORMALIZATION = float(np.trapezoid(D65_SPD * CIE_Y, WAVELENGTHS_NM))
 _WHITE_XYZ = (
-    np.trapezoid(D65_SPD[:, None] * _CMF, WAVELENGTHS_NM, axis=0)
+    np.trapezoid(D65_SPD[:, None] * _CMF_BY_CHANNEL.T.copy(), WAVELENGTHS_NM, axis=0)
     / _NORMALIZATION
 )
+for _constant in (WAVELENGTHS_NM, D65_SPD, _CMF_BY_CHANNEL, _TRAPEZOID_WIDTHS_NM, _WHITE_XYZ):
+    _constant.setflags(write=False)
 
 
 def _validate_grid(wavelengths_nm: np.ndarray) -> None:
@@ -72,8 +75,16 @@ def spectrum_to_xyz_d65(
         raise ValueError("reflectance must have 81 samples on its final axis")
     if not np.isfinite(reflectance).all():
         raise ValueError("reflectance contains non-finite values")
-    weighted = reflectance[..., :, None] * D65_SPD[:, None] * _CMF
-    return np.trapezoid(weighted, WAVELENGTHS_NM, axis=-2) / _NORMALIZATION
+    # Preserve the original multiply and adjacent-bin addition order. The
+    # old strided sum adds intervals left to right. Accumulate in that order
+    # on the contiguous wavelength axis to avoid pairwise or BLAS reduction.
+    weighted = (reflectance * D65_SPD)[..., None, :] * _CMF_BY_CHANNEL
+    intervals = weighted[..., 1:] + weighted[..., :-1]
+    intervals *= _TRAPEZOID_WIDTHS_NM
+    intervals /= 2.0
+    intervals[..., 0] += 0.0  # The original sum starts at positive zero.
+    np.add.accumulate(intervals, axis=-1, out=intervals)
+    return intervals[..., -1] / _NORMALIZATION
 
 
 def xyz_to_lab_d65(xyz: np.ndarray) -> np.ndarray:

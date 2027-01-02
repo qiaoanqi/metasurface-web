@@ -104,6 +104,26 @@ def sync_numeric_from_widget(
     set_numeric_value(state, spec, state.get(source_key, spec.default))
 
 
+def restore_numeric_from_mirrors(
+    state: MutableMapping[str, Any], specs: Sequence[NumericControlSpec],
+) -> bool:
+    """Recover canonical values only from intact, agreeing widget mirrors."""
+    recovered = []
+    for spec in specs:
+        values = [state.get(key) for key in spec.widget_keys]
+        value = values[0]
+        if not all(
+            isinstance(item, numbers.Real) and not isinstance(item, bool)
+            and spec.minimum <= item <= spec.maximum and item == value
+            for item in values
+        ):
+            return False
+        recovered.append(value)
+    for spec, value in zip(specs, recovered):
+        set_numeric_value(state, spec, value)
+    return True
+
+
 def set_enum_value(
     state: MutableMapping[str, Any], spec: EnumControlSpec, value: Any,
 ) -> str:

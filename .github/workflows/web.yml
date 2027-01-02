@@ -67,6 +67,9 @@ jobs:
           tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
           tests/test_app_interactions.py::test_white_reflector_uses_one_d65_point_and_swatch
           tests/test_app_interactions.py::test_gamut_routes_use_unclipped_d65_xy
+          tests/test_app_interactions.py::test_legacy_fp_click_on_first_updated_script_preserves_geometry
+          tests/test_app_interactions.py::test_fp_apply_requires_current_colorimetry
+          tests/test_app_interactions.py::test_fp_stale_search_cache_requires_fresh_candidates
           tests/test_app_interactions.py::test_sensitivity_session_drift_stores_no_mutated_numeric_result
           tests/test_app_interactions.py::test_angle_session_drift_clears_snapshot_and_hides_export
           tests/test_app_interactions.py::test_mapping_session_drift_clears_snapshot_and_stores_no_cells

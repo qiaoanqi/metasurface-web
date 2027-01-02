@@ -4,8 +4,10 @@ from pathlib import Path
 import numpy as np
 
 from ui_cie_contracts import (
+    D65_WHITE_XY,
     GamutSamples,
     build_cie_plot_data,
+    cie_colour_image,
     current_cie_point,
     evaluate_gamut,
     forward_provenance_caption,
@@ -30,6 +32,38 @@ def _available_forward(provenance=None):
     reflectance = np.linspace(0.1, 0.8, 81)
     return normalize_forward_result(
         wavelengths, reflectance, provenance or _provenance())
+
+
+def test_cie_background_preserves_closed_mask_and_legacy_display_pixels():
+    from matplotlib.path import Path as PolygonPath
+
+    from color_utils import CIE_WAVELENGTHS, CIE_X, CIE_Y, CIE_Z
+
+    locus = build_cie_plot_data(_available_forward(), CIE_X, CIE_Y, CIE_Z).spectral_locus_xy
+    rgb, mask = cie_colour_image(*locus.T, CIE_WAVELENGTHS.tolist(), D65_WHITE_XY)
+    x, y = np.meshgrid(np.linspace(0, 0.8, 750), np.linspace(0, 0.9, 750))
+    closed_locus = PolygonPath(np.vstack([locus, locus[0]]))
+    expected_mask = closed_locus.contains_points(
+        np.column_stack([x.ravel(), y.ravel()])).reshape(750, 750)
+    np.testing.assert_array_equal(mask, expected_mask)
+    assert mask.sum() == 260401
+
+    # Baseline 750x750 image bytes. The groups cover the six spectral bands,
+    # the line of purples, and an outside/inside transition along the locus.
+    pixels = np.array([
+        [15, 166], [43, 134], [441, 19], [614, 218], [309, 575], [224, 670],
+        [46, 244], [118, 421], [190, 598],
+        [100, 90], [100, 91], [100, 92],
+    ])
+    expected_rgb = np.array([
+        [105, 10, 210], [10, 119, 254], [9, 242, 132], [145, 254, 9], [254, 134, 9], [228, 10, 10],
+        [136, 10, 114], [144, 9, 71], [153, 9, 28],
+        [255, 255, 255], [0, 177, 254], [1, 177, 254],
+    ])
+    observed = (np.clip(rgb[tuple(pixels.T)], 0, 1) * 255).astype(int)
+    assert np.max(np.abs(observed - expected_rgb)) <= 1
+    assert not mask[100, 90] and mask[100, 91]
+    assert np.all(rgb[~mask] == 1.0)
 
 
 def test_unavailable_forward_has_no_current_point_or_fake_xy(monkeypatch):
