@@ -2837,6 +2837,7 @@ if (_forward is not None and _route_model_state == "loaded_and_called"
         and not _forward.spectrum_available):
     _route_model_state = "output_validation_failed"
     _route_call_error = _forward.error
+    _route_reason = f"模型返回的光谱未通过校验：{_forward.error}"
 
 _provenance_material = "TiO2 (cavity layer)" if is_fp else material
 _provenance_substrate = (

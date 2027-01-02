@@ -70,6 +70,7 @@ jobs:
           pytest -q
           tests/test_science_web_v2.py
           tests/test_competition_local_release.py
+          tests/test_app_interactions.py::test_ml_spectrum_validation_updates_source_and_exports
           tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
           tests/test_app_interactions.py::test_white_reflector_uses_one_d65_point_and_swatch
           tests/test_app_interactions.py::test_gamut_routes_use_unclipped_d65_xy

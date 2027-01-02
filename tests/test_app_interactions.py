@@ -422,6 +422,84 @@ def test_ml_checkbox_callback_and_forward_exports_follow_canonical_route(
     assert json.loads(csv_rows[0]["provenance_json"]) == payload["provenance"]
 
 
+@pytest.mark.parametrize(
+    ("spectrum", "error"),
+    [
+        pytest.param(np.full(81, np.nan), "光谱含有非有限值", id="nan"),
+        pytest.param(np.full(81, np.inf), "光谱含有非有限值", id="inf"),
+        pytest.param(np.ones((1, 81)), "正向结果必须包含一条光谱", id="wrong-shape"),
+        pytest.param(np.zeros(81), None, id="zero"),
+    ],
+)
+def test_ml_spectrum_validation_updates_source_and_exports(
+        spectrum, error, monkeypatch, _offline_small_app):
+    import csv
+    import io
+    import json
+
+    from PIL import Image
+    import ml_module
+    import streamlit as st
+
+    _disable_rcwa_registry(monkeypatch)
+    predicted = np.full(81, 0.5)
+    monkeypatch.setattr(ml_module, "predict_generic_spectrum", lambda *_a, **_kw: predicted)
+
+    cie_axes_with_points = []
+    pyplot = st.pyplot
+
+    def record_cie_points(fig, **kwargs):
+        for ax in fig.axes:
+            if (ax.get_xlabel(), ax.get_ylabel()) == ("x", "y") and any(
+                line.get_marker() == "o" and len(line.get_xdata()) == 1 for line in ax.lines
+            ):
+                cie_axes_with_points.append(ax)
+        return pyplot(fig, **kwargs)
+
+    monkeypatch.setattr(st, "pyplot", record_cie_points)
+    at = _run_app()
+    assert not at.exception
+    assert "可用；颜色由该光谱计算" in _all_text(at)
+    assert len(cie_axes_with_points) == 2
+    exports = {"下载光谱 CSV", "下载当前结果 JSON", "下载色板 PNG"}
+    assert exports <= _latest_download_names(_offline_small_app).keys()
+
+    _offline_small_app.clear()
+    cie_axes_with_points.clear()
+    predicted = spectrum
+    at.button(key="load_audit_details").click()
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert not cie_axes_with_points
+    text = _all_text(at)
+    assert "ML surrogate" in text
+    warnings = [element.value for element in at.warning]
+    download_labels = {element.label for element in at.get("download_button")}
+    recorded_downloads = _latest_download_names(_offline_small_app)
+    if error is not None:
+        assert "不可用；未跨模型补数" in text
+        assert "模型输出未通过校验" in text
+        assert f"模型返回的光谱未通过校验：光谱颜色转换失败: {error}" in text
+        assert "无回退；通用 ML 已成功加载并返回预测。" not in text
+        assert any("当前光谱不可导出" in warning and error in warning for warning in warnings)
+        assert not exports & download_labels
+        assert not exports & recorded_downloads.keys()
+    else:
+        assert "可用；颜色由该光谱计算" in text
+        assert "无回退；通用 ML 已成功加载并返回预测。" in text
+        assert any("当前光谱没有可定义的色度坐标" in warning for warning in warnings)
+        assert exports <= download_labels
+        payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+        assert payload["provenance"]["route_id"] == "ml_surrogate"
+        assert payload["reflectance"] == [0.0] * 81
+        rows = csv.DictReader(io.StringIO(_latest_download_data(_offline_small_app, "下载光谱 CSV")))
+        assert [float(row["Reflectance"]) for row in rows] == payload["reflectance"]
+        swatch = _latest_download_data(_offline_small_app, "下载色板 PNG")
+        with Image.open(io.BytesIO(swatch)) as image:
+            assert image.getpixel((0, 0)) == (0, 0, 0)
+
+
 def test_ml_preview_and_sensitivity_snapshot_share_model_artifact(
         _offline_small_app):
     import json
