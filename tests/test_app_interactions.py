@@ -2243,22 +2243,77 @@ def test_fp_apply_requires_current_colorimetry(marker, monkeypatch):
         assert "_inverse_run" not in at.session_state
 
 
-@pytest.mark.parametrize("marker", ["missing", "mismatched"])
-def test_legacy_fp_click_on_first_updated_script_preserves_geometry(marker, monkeypatch):
+@pytest.mark.parametrize(("marker", "missing"), [
+    ("missing", ()), ("mismatched", ()),
+    ("missing", ("fp_center_input",)), ("missing", ("fp_center_input", "fp_center_slider")),
+])
+def test_legacy_fp_click_on_first_updated_script_preserves_geometry(marker, missing, monkeypatch):
+    import asyncio
     from pathlib import Path
 
     import fp_cavity
+    from starlette.applications import Starlette
+    from streamlit.proto.WidgetStates_pb2 import WidgetStates
+    from streamlit.runtime.media_file_manager import MediaFileManager
+    from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
     from streamlit.runtime.scriptrunner.script_cache import ScriptCache
     from streamlit.runtime.state.session_state import SessionState
+    from streamlit.testing.v1 import app_test
+    from streamlit.web.server.starlette.starlette_routes import create_media_routes
+
+    # AppTest normally creates a new media store for every click. Keep the real
+    # manager across clicks, and send ASGI GETs to Streamlit's real media route.
+    storage = MemoryMediaFileStorage("/media")
+    manager = MediaFileManager(storage)
+    media_app = Starlette(routes=create_media_routes(storage, None))
+    monkeypatch.setattr(app_test, "MediaFileManager", lambda _storage: manager)
+
+    def get_media(url):
+        messages = []
+
+        async def receive():
+            return {"type": "http.request"}
+
+        async def send(message):
+            messages.append(message)
+
+        asyncio.run(media_app({"type": "http", "method": "GET", "path": url, "headers": []}, receive, send))
+        return messages[0]["status"], b"".join(m["body"] for m in messages if m["type"] == "http.response.body")
+
+    urls = []
+    after_pass = []
+
+    class MediaTrackingRunner(app_test.LocalScriptRunner):
+        def _on_script_finished(self, *args):
+            super()._on_script_finished(*args)
+            if urls:
+                after_pass.append([get_media(url) for url in urls])
+
+    monkeypatch.setattr(app_test, "LocalScriptRunner", MediaTrackingRunner)
 
     # Freeze the old callback and how it was registered. Execute it through
     # Streamlit, keeping the same widget ID, metadata and session for the edit.
     legacy = '''
 import streamlit as st
-from ui_inverse_contracts import InverseContext, InverseRun, candidate_parameter_updates, inverse_run_matches
+from ui_inverse_contracts import (
+    InverseContext, InverseRun, build_inverse_candidate, candidate_parameter_updates,
+    inverse_run_matches, serialize_inverse_run,
+)
 
 context = InverseContext("fp", "TiO2", "SiO2", "TE", 0, (128, 200, 255), "#80C8FF", "fp_tmm", "tmm", True)
-st.session_state["_inverse_run"] = InverseRun.create(context, "fp", "FP 腔搜索", [{"rank": 1}])
+parameters = {"t": 216., "center_wavelength": 601.}
+candidate = build_inverse_candidate(
+    context, method_id="fp", method_label="FP 腔搜索", rank=1, structure_type="fp",
+    candidate_context={"structure_type": "fp", "material": "TiO2", "substrate": "SiO2", "polarization": "TE",
+                       "angle_deg": 0.}, route_id="fp_tmm", route_label="FP", model_version="legacy",
+    boundary="fixture", parameters=parameters, predicted_rgb=(0.8, 0.1, 0.2), delta_e2000=0.,
+)
+run = InverseRun.create(context, "fp", "FP 腔搜索", [candidate])
+st.session_state["_inverse_run"] = run
+st.session_state["fp_search_cache"] = {"legacy": [candidate]}
+exports = serialize_inverse_run(run, context)
+st.download_button("💾 导出逆设计 CSV", exports.csv_text, file_name="legacy.csv", mime="text/csv")
+st.download_button("💾 导出逆设计 JSON", exports.json_text, file_name="legacy.json", mime="application/json")
 st.slider("Legacy thickness", 50., 600., 320., key="fp_t_slider")
 st.number_input("Legacy thickness input", 50., 600., 320., key="fp_t_input")
 st.slider("Legacy center", 380., 780., 540., key="fp_center_slider")
@@ -2273,7 +2328,7 @@ def _apply_inverse_candidate(context, candidate_structure, parameters):
         st.session_state[key] = value
 
 st.button("应用此候选", key="fp_apply_0", on_click=_apply_inverse_candidate,
-          args=(context, "fp", {"t": 216., "center_wavelength": 601.}))
+          args=(context, "fp", parameters))
 '''
     load_script = ScriptCache.get_bytecode
 
@@ -2283,7 +2338,7 @@ st.button("应用此候选", key="fp_apply_0", on_click=_apply_inverse_candidate
     monkeypatch.setattr(ScriptCache, "get_bytecode", load_legacy)
     at = _run_app_with_session_state({
         "structure_type": "fp", "fp_t_val": 320., "fp_target_wl": 540.,
-        "_inverse_context_initialized": True,
+        "_inverse_context_initialized": True, "inverse_target_picker": "#8642aa",
     })
     assert not at.exception
     if marker == "mismatched":
@@ -2307,22 +2362,82 @@ st.button("应用此候选", key="fp_apply_0", on_click=_apply_inverse_candidate
     monkeypatch.setattr(SessionState, "__setitem__", record_write)
     monkeypatch.setattr(fp_cavity, "fp_dielectric_spectrum", spectrum)
     monkeypatch.setattr(ScriptCache, "get_bytecode", load_script)
+
+    def download_urls():
+        return [item.proto.url for item in at.get("download_button") if "导出逆设计" in item.proto.label]
+
+    urls[:] = download_urls()
+    before = [get_media(url) for url in urls]
+    assert len(before) == 2 and all(status == 200 and b"216.0" in body for status, body in before)
     assert at.session_state._state._new_widget_state.widget_metadata[old_button.id] is old_metadata
-    at = old_button.click().run(timeout=30)
+    old_button.click()
+    state = at.session_state._state
+    omitted_ids = {state._key_id_mapper.get_id_from_key(key) for key in missing}
+    incoming = WidgetStates()
+    incoming.widgets.extend(w for w in at._tree.get_widget_states().widgets if w.id not in omitted_ids)
+    for key in missing:
+        del at.session_state[key]
+    at._run(incoming, timeout=30)
     assert not at.exception
+    assert len(after_pass) == 2 and after_pass[0] == before
+    assert [status for status, _ in after_pass[1]] == [404, 404]
+    assert [get_media(url)[0] for url in urls] == [404, 404]
     assert events[:2] == [("fp_t_val", 216.), ("fp_target_wl", 601.)]
+    assert not download_urls()
+    assert "_inverse_run" not in at.session_state and "fp_search_cache" not in at.session_state
+    assert "_inverse_legacy_notice" not in at.session_state
+    assert sum("旧候选应用" in item.value and "已失效" in item.value for item in at.info) == 1
+
+    if missing:
+        assert not any(key == "spectrum" for key, _ in events)
+        for stale_key in ("_inverse_context_initialized", "_inverse_colorimetry", "fp_t_val", "fp_target_wl",
+                          "fp_t_slider", "fp_t_input", "fp_center_slider", "fp_center_input"):
+            assert stale_key not in at.session_state
+        assert not at.number_input
+        after_pass.clear()
+        at.run(timeout=30)
+        assert len(after_pass) == 1 and not at.info
+        assert not any(key == "spectrum" for key, _ in events)
+        after_pass.clear()
+        _control(at, "button", "重置会话选参").click().run(timeout=30)
+        assert not at.exception
+        assert len(after_pass) == 2
+        assert "_inverse_legacy_paused_controls" not in at.session_state
+        assert "_inverse_run" not in at.session_state and "fp_search_cache" not in at.session_state
+        assert (at.number_input(key="fp_t_input").value, at.number_input(key="fp_center_input").value) == (200., 450.)
+        assert [value for key, value in events if key == "spectrum"] == [(200., 450.)]
+        assert at.session_state["inverse_target_picker"].lower() == "#8642aa"
+        if len(missing) == 1:
+            _control(at, "button", "开始搜索 · FP 腔搜索").click().run(timeout=30)
+            assert not at.exception
+            assert len(download_urls()) == 2 and [get_media(url)[0] for url in download_urls()] == [200, 200]
+            assert [get_media(url)[0] for url in urls] == [404, 404]
+        return
+
     assert [value for key, value in events if key == "spectrum"] == [(320., 540.)]
     assert (at.session_state["fp_t_val"], at.session_state["fp_target_wl"]) == (320., 540.)
     assert (at.number_input(key="fp_t_input").value, at.number_input(key="fp_center_input").value) == (320., 540.)
-    assert any("旧候选应用已失效" in item.value for item in at.info)
-    assert "_inverse_run" not in at.session_state
-
     at.number_input(key="fp_t_input").set_value(350.)
     at.number_input(key="fp_center_input").set_value(570.)
     at.run(timeout=30)
     assert not at.exception
     assert (at.session_state["fp_t_val"], at.session_state["fp_target_wl"]) == (350., 570.)
     assert events[-1] == ("spectrum", (350., 570.))
+    assert not any("旧候选应用已失效" in item.value for item in at.info)
+
+    if marker == "missing":
+        # An independent legacy event in the same session can schedule one
+        # new cleanup rerun after the earlier one consumed its notice.
+        monkeypatch.setattr(ScriptCache, "get_bytecode", load_legacy)
+        at.run(timeout=30)
+        assert not at.exception
+        urls[:] = download_urls()
+        assert len(urls) == 2 and [get_media(url)[0] for url in urls] == [200, 200]
+        after_pass.clear()
+        monkeypatch.setattr(ScriptCache, "get_bytecode", load_script)
+        at.button(key="fp_apply_0").click().run(timeout=30)
+        assert not at.exception
+        assert len(after_pass) == 2 and [get_media(url)[0] for url in urls] == [404, 404]
 
 
 @pytest.mark.parametrize("damage", [

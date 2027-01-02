@@ -292,6 +292,27 @@ def _load_audited_reference_sample() -> None:
     st.session_state["_expand_reference_recheck_once"] = True
     _clear_inverse_results()
 
+_INVERSE_RESULT_KEYS = (
+    "_sg_candidates", "_sg_d", "_sg_h", "_sg_p", "_sg_hex", "_sg_de",
+    "_gd_d", "_gd_h", "_gd_p", "_gd_hex", "_gd_de", "_gd_rgb",
+    "_dual_gd_d1", "_dual_gd_h1", "_dual_gd_d2", "_dual_gd_h2",
+    "_dual_gd_p", "_dual_gd_hex", "_dual_gd_de", "_dual_gd_rgb",
+    "_ai_candidates",
+)
+
+
+def _clear_inverse_results():
+    for key in _INVERSE_RESULT_KEYS:
+        st.session_state.pop(key, None)
+    st.session_state.pop("_inverse_run", None)
+
+
+def _clear_legacy_inverse_state():
+    _clear_inverse_results()
+    for key in ("fp_search_cache", "_inverse_context_initialized", "_inverse_colorimetry"):
+        st.session_state.pop(key, None)
+
+
 # Streamlit runs callbacks from old widget metadata before entering the new
 # script. Those callbacks wrote canonical keys only. Recover their affected
 # keys from the mirrors before migration, widgets or forward analysis see them.
@@ -301,18 +322,45 @@ _LEGACY_INVERSE_APPLY_CONTROLS = {
     "apply_dual_gd_result": ("dual_d1", "dual_h1", "dual_d2", "dual_h2", "period"),
     **{f"fp_apply_{rank}": ("fp_t", "fp_center") for rank in range(3)},
 }
-_legacy_controls = dict.fromkeys(st.session_state.get("_inverse_legacy_recovery", ()))
+_paused_controls = st.session_state.get("_inverse_legacy_paused_controls", ())
+_legacy_notice = st.session_state.pop("_inverse_legacy_notice", False)
+_legacy_controls = dict.fromkeys(st.session_state.pop("_inverse_legacy_recovery", ()))
 for _key, _controls in _LEGACY_INVERSE_APPLY_CONTROLS.items():
     if st.session_state.get(_key) is True:
         _legacy_controls.update(dict.fromkeys(_controls))
+        st.session_state.pop(_key, None)
 if _legacy_controls:
-    if not restore_numeric_from_mirrors(
+    _rerun_after_clear = st.session_state.get("_inverse_run") is not None and not _legacy_notice
+    _legacy_notice = True
+    if _paused_controls or not restore_numeric_from_mirrors(
         st.session_state, [_NUMERIC_CONTROLS[name] for name in _legacy_controls],
     ):
-        st.session_state["_inverse_legacy_recovery"] = tuple(_legacy_controls)
-        st.error("旧候选应用已失效。无法从控件恢复原参数，已暂停使用此会话的参数。")
-        st.stop()
-    st.session_state.pop("_inverse_legacy_recovery", None)
+        _paused_controls = tuple(dict.fromkeys((*_paused_controls, *_legacy_controls)))
+        st.session_state["_inverse_legacy_paused_controls"] = _paused_controls
+        for _name in _paused_controls:
+            _spec = _NUMERIC_CONTROLS[_name]
+            for _parameter_key in (_spec.canonical_key, *_spec.widget_keys):
+                st.session_state.pop(_parameter_key, None)
+    _clear_legacy_inverse_state()
+    if _rerun_after_clear:
+        # Streamlit's downloadable media is deleted on the second orphan
+        # sweep. Finish that sweep within this event, once the run is cleared.
+        st.session_state["_inverse_legacy_notice"] = True
+        st.rerun()
+
+if _paused_controls:
+    _pause_message = st.empty()
+    if st.button("重置会话选参", key="reset_legacy_inverse_selection"):
+        _clear_legacy_inverse_state()
+        for _name in _paused_controls:
+            _spec = _NUMERIC_CONTROLS[_name]
+            set_numeric_value(st.session_state, _spec, _spec.default)
+        st.session_state.pop("_inverse_legacy_paused_controls", None)
+        st.rerun()
+    _pause_message.error("无法从控件恢复原参数。已清除受影响的选参，重置后可继续。")
+    if _legacy_notice:
+        st.info("旧候选应用及导出已失效。")
+    st.stop()
 
 initialize_bool_preference_marker(
     st.session_state, _BOOL_CONTROLS["ml_accel"],
@@ -1643,21 +1691,6 @@ def _inverse_method_states(*, context, rcwa_ready, primary_torch_ready,
         compare_enabled=compare_enabled,
         fp_mirror_type=fp_mirror_type,
     )
-
-
-_INVERSE_RESULT_KEYS = (
-    "_sg_candidates", "_sg_d", "_sg_h", "_sg_p", "_sg_hex", "_sg_de",
-    "_gd_d", "_gd_h", "_gd_p", "_gd_hex", "_gd_de", "_gd_rgb",
-    "_dual_gd_d1", "_dual_gd_h1", "_dual_gd_d2", "_dual_gd_h2",
-    "_dual_gd_p", "_dual_gd_hex", "_dual_gd_de", "_dual_gd_rgb",
-    "_ai_candidates",
-)
-
-
-def _clear_inverse_results():
-    for key in _INVERSE_RESULT_KEYS:
-        st.session_state.pop(key, None)
-    st.session_state.pop("_inverse_run", None)
 
 
 def _store_inverse_run(context, method_id, method_label, candidates):
@@ -3336,8 +3369,7 @@ with tab2:
         st.session_state.get("_inverse_colorimetry"))
     if not _inverse_colorimetry_current:
         st.session_state.pop("fp_search_cache", None)
-    if _legacy_controls:
-        _clear_inverse_results()
+    if _legacy_notice:
         st.info("旧候选应用已失效；已保留原控件参数，请重新搜索。")
     elif _previous_inverse_run is not None and (
             not _inverse_colorimetry_current
