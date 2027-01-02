@@ -144,15 +144,19 @@ def _average_onnx_spectra(sessions, x):
     specs = []
     for session in sessions:
         spec = _run_onnx(session, x)
-        if spec is None or not np.isfinite(spec).all():
+        if not _valid_forward_spectrum(spec):
             return spec
         specs.append(spec)
     return np.mean(specs, axis=0) if specs else None
 
 
+def _valid_forward_spectrum(spec):
+    return spec is not None and spec.shape == WL.shape and np.isfinite(spec).all()
+
+
 def _clip_forward_spectrum(spec):
     """Preserve invalid model output for forward validation before clipping."""
-    if spec is None or not np.isfinite(spec).all():
+    if not _valid_forward_spectrum(spec):
         return spec
     return np.clip(spec, 0, None)
 
@@ -327,7 +331,12 @@ def _run_onnx(session, x, *, batched=False, input_name=None):
     if input_name is None:
         input_name = session.get_inputs()[0].name
     result = session.run(None, {input_name: x})[0]
-    return result if batched or result is None else result[0]
+    if batched or result is None or x.shape[0] != 1:
+        return result
+    # Keep malformed tensors intact so forward validation can reject them.
+    if not np.isfinite(result).all() or result.shape != (1, WL.size):
+        return result
+    return result[0]
 
 def predict_rgb(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE", material="TiO2 (anatase)", substrate="SiO2 (fused silica)"):
     if material not in MATERIAL_CODES:

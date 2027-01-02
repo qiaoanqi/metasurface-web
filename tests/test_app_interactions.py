@@ -429,7 +429,10 @@ def test_ml_checkbox_callback_and_forward_exports_follow_canonical_route(
         pytest.param(np.r_[-np.inf, np.full(80, 0.5)], "光谱含有非有限值", id="mixed-negative-infinity"),
         pytest.param(np.full(81, np.nan), "光谱含有非有限值", id="nan"),
         pytest.param(np.full(81, np.inf), "光谱含有非有限值", id="inf"),
-        pytest.param(np.ones((1, 81)), "正向结果必须包含一条光谱", id="wrong-shape"),
+        pytest.param(np.ones((81, 1)), "正向结果必须包含一条光谱", id="wrong-shape"),
+        pytest.param(np.vstack([np.full(81, 0.5), np.full(81, -np.inf)]),
+                     "正向结果必须包含一条光谱", id="extra-row-negative-infinity"),
+        pytest.param(np.full((2, 81), 0.5), "正向结果必须包含一条光谱", id="extra-row-finite"),
         pytest.param(np.zeros(81), None, id="zero"),
         pytest.param(None, None, id="no-output"),
         pytest.param(RuntimeError("ONNX failed"), None, id="runtime-error"),
@@ -443,19 +446,33 @@ def test_ml_spectrum_validation_updates_source_and_exports(
 
     from PIL import Image
     import ml_module
+    from onnxruntime import InferenceSession
     import streamlit as st
+    import ui_forward_routes
 
     _disable_rcwa_registry(monkeypatch)
-    predicted = np.full(81, 0.5)
+    predicted = np.full((1, 81), 0.5, dtype=np.float32)
+    original_run = InferenceSession.run
 
-    def run_onnx(session, x):
-        assert session is ml_module._ORT_SESSION
-        assert x.shape == (1, 7)
+    def run_onnx(session, output_names, input_feed, *args, **kwargs):
+        if session is not ml_module._ORT_SESSION:
+            return original_run(session, output_names, input_feed, *args, **kwargs)
+        assert output_names is None
+        assert input_feed[session.get_inputs()[0].name].shape == (1, 7)
         if isinstance(predicted, RuntimeError):
             raise predicted
-        return predicted
+        return [predicted]
 
-    monkeypatch.setattr(ml_module, "_run_onnx", run_onnx)
+    monkeypatch.setattr(InferenceSession, "run", run_onnx)
+
+    forward_results = []
+    sync_forward_status = ui_forward_routes.sync_forward_status
+
+    def record_forward_status(result):
+        forward_results.append(sync_forward_status(result))
+        return result
+
+    monkeypatch.setattr(ui_forward_routes, "sync_forward_status", record_forward_status)
 
     cie_axes_with_points = []
     pyplot = st.pyplot
@@ -501,6 +518,8 @@ def test_ml_spectrum_validation_updates_source_and_exports(
     assert not cie_axes_with_points
     assert "ML surrogate" in text
     if error is not None:
+        assert forward_results[-1].provenance["model_state"] == "output_validation_failed"
+        assert forward_results[-1].provenance["route_id"] == "ml_surrogate"
         assert "不可用；未跨模型补数" in text
         assert "模型输出未通过校验" in text
         assert f"模型返回的光谱未通过校验：光谱颜色转换失败: {error}" in text
