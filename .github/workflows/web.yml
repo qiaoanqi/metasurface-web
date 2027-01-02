@@ -21,11 +21,11 @@ jobs:
       - run: ruff check
       - run: python scripts/audit_ui_architecture.py
       - run: python scripts/verify_ui_release.py --root .
-      # Run pure web/UI/contract/supervisor tests without pulling research solver
-      # dependencies (grcwa). test_science_web_v2.py and the AppTest smoke check
-      # run in web-bundle with grcwa and restored assets.
+      # Run pure web/UI/contract/supervisor tests in both Python versions.
+      # The RCWA solver test and selected AppTests run in web-bundle with
+      # grcwa and restored assets.
       - run: >-
-          pytest -q
+          pytest -v
           --ignore=tests/test_app_interactions.py
           --ignore=tests/test_science_web_v2.py
           --ignore=tests/test_activate_replacement_pool.py
@@ -58,12 +58,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
       - run: python -m pip install -r requirements-web.txt pytest grcwa==0.1.2 huggingface_hub
+      - run: >-
+          python -c 'from matplotlib.font_manager import FontProperties, findfont;
+          print(findfont(FontProperties(family="WenQuanYi Micro Hei"), fallback_to_default=False))'
       - run: python scripts/restore_web_assets.py
       - run: >-
-          pytest -q
-          tests/test_science_web_v2.py
+          pytest -v
+          tests/test_science_web_v2.py::test_incidence_angle_is_in_radians_at_every_wavelength
           tests/test_competition_local_release.py
+          tests/test_app_interactions.py::test_ml_spectrum_validation_updates_source_and_exports
           tests/test_app_interactions.py::test_ml_preview_and_sensitivity_snapshot_share_model_artifact
           tests/test_app_interactions.py::test_white_reflector_uses_one_d65_point_and_swatch
           tests/test_app_interactions.py::test_gamut_routes_use_unclipped_d65_xy

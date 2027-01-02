@@ -1,8 +1,10 @@
 import ast
+from copy import copy
 from pathlib import Path
 
 import numpy as np
 
+from paper2_colorimetry import spectrum_to_labels_d65
 from ui_cie_contracts import (
     D65_WHITE_XY,
     GamutSamples,
@@ -92,6 +94,48 @@ def test_unavailable_forward_has_no_current_point_or_fake_xy(monkeypatch):
     assert "unavailable" in point.reason
     assert plot.current.xy is None
     assert calls == {"rgb_to_xy": 0}
+
+
+def test_preview_uses_d65_and_checks_wavelength_order():
+    wl = np.arange(380, 781, 5)
+    r = np.linspace(0.05, 0.9, 81)
+    result = normalize_forward_result(wl, r, {})
+    np.testing.assert_allclose(result.rgb, spectrum_to_labels_d65(r)["srgb_display"])
+    assert not normalize_forward_result(wl[::-1], r, {}).spectrum_available
+
+
+def test_plot_startup_refreshes_the_font_manager_used_by_agg(monkeypatch):
+    import matplotlib as mpl
+    from matplotlib import font_manager as fm
+    from matplotlib.backends import backend_agg
+
+    path = Path("app.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    startup = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_get_plt")
+    startup.decorator_list.clear()
+    namespace = {}
+    exec(compile(ast.Module(body=[startup], type_ignores=[]), str(path), "exec"), namespace)  # noqa: S102
+
+    dejavu = next(font for font in fm.fontManager.ttflist if font.name == "DejaVu Sans")
+    cached = copy(fm.fontManager)
+    cached.ttflist = [dejavu]
+    fresh = copy(cached)
+    cjk_path = str(Path(mpl.get_data_path()) / "fonts/ttf/DejaVuSans-Bold.ttf")
+    fresh.ttflist = [dejavu, fm.FontEntry(fname=cjk_path, name="WenQuanYi Micro Hei")]
+    monkeypatch.setattr(fm, "fontManager", cached)
+    monkeypatch.setattr(backend_agg, "_fontManager", cached)
+
+    def rebuild(*, try_read_cache):
+        assert not try_read_cache
+        return fresh
+
+    monkeypatch.setattr(fm, "_load_fontmanager", rebuild)
+    with mpl.rc_context():
+        plt = namespace["_get_plt"]()
+        assert plt.rcParams["font.sans-serif"][0] == "WenQuanYi Micro Hei"
+        selected = backend_agg._fontManager.findfont(
+            fm.FontProperties(family="WenQuanYi Micro Hei"), fallback_to_default=False)
+        assert Path(selected).samefile(cjk_path)
 
 
 def test_available_point_comes_from_the_canonical_spectrum():

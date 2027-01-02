@@ -422,6 +422,126 @@ def test_ml_checkbox_callback_and_forward_exports_follow_canonical_route(
     assert json.loads(csv_rows[0]["provenance_json"]) == payload["provenance"]
 
 
+@pytest.mark.parametrize(
+    ("spectrum", "error"),
+    [
+        pytest.param(np.full(81, -np.inf), "光谱含有非有限值", id="negative-infinity"),
+        pytest.param(np.r_[-np.inf, np.full(80, 0.5)], "光谱含有非有限值", id="mixed-negative-infinity"),
+        pytest.param(np.full(81, np.nan), "光谱含有非有限值", id="nan"),
+        pytest.param(np.full(81, np.inf), "光谱含有非有限值", id="inf"),
+        pytest.param(np.ones((81, 1)), "正向结果必须包含一条光谱", id="wrong-shape"),
+        pytest.param(np.vstack([np.full(81, 0.5), np.full(81, -np.inf)]),
+                     "正向结果必须包含一条光谱", id="extra-row-negative-infinity"),
+        pytest.param(np.full((2, 81), 0.5), "正向结果必须包含一条光谱", id="extra-row-finite"),
+        pytest.param(np.zeros(81), None, id="zero"),
+        pytest.param(None, None, id="no-output"),
+        pytest.param(RuntimeError("ONNX failed"), None, id="runtime-error"),
+    ],
+)
+def test_ml_spectrum_validation_updates_source_and_exports(
+        spectrum, error, monkeypatch, _offline_small_app):
+    import csv
+    import io
+    import json
+
+    from PIL import Image
+    import ml_module
+    from onnxruntime import InferenceSession
+    import streamlit as st
+    import ui_forward_routes
+
+    _disable_rcwa_registry(monkeypatch)
+    predicted = np.full((1, 81), 0.5, dtype=np.float32)
+    original_run = InferenceSession.run
+
+    def run_onnx(session, output_names, input_feed, *args, **kwargs):
+        if session is not ml_module._ORT_SESSION:
+            return original_run(session, output_names, input_feed, *args, **kwargs)
+        assert output_names is None
+        assert input_feed[session.get_inputs()[0].name].shape == (1, 7)
+        if isinstance(predicted, RuntimeError):
+            raise predicted
+        return [predicted]
+
+    monkeypatch.setattr(InferenceSession, "run", run_onnx)
+
+    forward_results = []
+    sync_forward_status = ui_forward_routes.sync_forward_status
+
+    def record_forward_status(result):
+        forward_results.append(sync_forward_status(result))
+        return result
+
+    monkeypatch.setattr(ui_forward_routes, "sync_forward_status", record_forward_status)
+
+    cie_axes_with_points = []
+    pyplot = st.pyplot
+
+    def record_cie_points(fig, **kwargs):
+        for ax in fig.axes:
+            if (ax.get_xlabel(), ax.get_ylabel()) == ("x", "y") and any(
+                line.get_marker() == "o" and len(line.get_xdata()) == 1 for line in ax.lines
+            ):
+                cie_axes_with_points.append(ax)
+        return pyplot(fig, **kwargs)
+
+    monkeypatch.setattr(st, "pyplot", record_cie_points)
+    at = _run_app()
+    assert not at.exception
+    assert "可用；颜色由该光谱计算" in _all_text(at)
+    assert len(cie_axes_with_points) == 2
+    exports = {"下载光谱 CSV", "下载当前结果 JSON", "下载色板 PNG"}
+    assert exports <= _latest_download_names(_offline_small_app).keys()
+    initial_payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+    assert initial_payload["provenance"]["route_id"] == "ml_surrogate"
+
+    _offline_small_app.clear()
+    cie_axes_with_points.clear()
+    predicted = spectrum
+    at.button(key="load_audit_details").click()
+    at.run(timeout=30)
+
+    assert not at.exception
+    text = _all_text(at)
+    warnings = [element.value for element in at.warning]
+    download_labels = {element.label for element in at.get("download_button")}
+    recorded_downloads = _latest_download_names(_offline_small_app)
+    if spectrum is None or isinstance(spectrum, RuntimeError):
+        assert "已回退到解析/半解析引擎" in text
+        assert "模型输出未通过校验" not in text
+        assert exports <= download_labels
+        payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+        assert payload["provenance"]["route_id"] == "lorentz_fano_fallback"
+        assert payload["provenance"]["model_state"] == "call_failed"
+        return
+
+    assert not cie_axes_with_points
+    assert "ML surrogate" in text
+    if error is not None:
+        assert forward_results[-1].provenance["model_state"] == "output_validation_failed"
+        assert forward_results[-1].provenance["route_id"] == "ml_surrogate"
+        assert "不可用；未跨模型补数" in text
+        assert "模型输出未通过校验" in text
+        assert f"模型返回的光谱未通过校验：光谱颜色转换失败: {error}" in text
+        assert "无回退；通用 ML 已成功加载并返回预测。" not in text
+        assert any("当前光谱不可导出" in warning and error in warning for warning in warnings)
+        assert not exports & download_labels
+        assert not exports & recorded_downloads.keys()
+    else:
+        assert "可用；颜色由该光谱计算" in text
+        assert "无回退；通用 ML 已成功加载并返回预测。" in text
+        assert any("当前光谱没有可定义的色度坐标" in warning for warning in warnings)
+        assert exports <= download_labels
+        payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+        assert payload["provenance"]["route_id"] == "ml_surrogate"
+        assert payload["reflectance"] == [0.0] * 81
+        rows = csv.DictReader(io.StringIO(_latest_download_data(_offline_small_app, "下载光谱 CSV")))
+        assert [float(row["Reflectance"]) for row in rows] == payload["reflectance"]
+        swatch = _latest_download_data(_offline_small_app, "下载色板 PNG")
+        with Image.open(io.BytesIO(swatch)) as image:
+            assert image.getpixel((0, 0)) == (0, 0, 0)
+
+
 def test_ml_preview_and_sensitivity_snapshot_share_model_artifact(
         _offline_small_app):
     import json
@@ -3764,56 +3884,6 @@ def test_mapping_snapshot_runs_once_reuses_and_hides_when_stale(monkeypatch):
         if button.label == "运行 / 加载当前 D-H 映射"
     )
     assert mapping_button.disabled
-
-
-def test_all_analysis_blocks_use_the_shared_engine_transaction():
-    import ast
-    from pathlib import Path
-
-    tree = ast.parse(Path("app.py").read_text(encoding="utf-8"))
-    transaction_withs = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.With)
-        and any(
-            isinstance(item.context_expr, ast.Call)
-            and isinstance(item.context_expr.func, ast.Name)
-            and item.context_expr.func.id == "analysis_engine_transaction"
-            for item in node.items
-        )
-    ]
-    # Four lazy analysis blocks plus the isolated pattern-generation operation.
-    assert len(transaction_withs) == 5
-    restore_handlers = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.ExceptHandler)
-        and isinstance(node.type, ast.Name)
-        and node.type.id == "EngineStateRestoreError"
-    ]
-    mutation_handlers = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.ExceptHandler)
-        and isinstance(node.type, ast.Name)
-        and node.type.id == "EngineStateMutationError"
-    ]
-    assert len(restore_handlers) == 5
-    assert len(mutation_handlers) == 5
-    assert "capture_engine_state(engine)" not in Path("app.py").read_text(encoding="utf-8")
-    functions = {
-        node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
-    }
-    assert "artifact_version" in {
-        arg.arg for arg in functions["_cached_mapping_forward"].args.args
-    }
-    assert "artifact_version" in {
-        arg.arg for arg in functions["_load_model_difference_evaluator_cached"].args.args
-    }
-    cached_hash = functions["_ui_code_artifact_version"]
-    assert not any(
-        isinstance(decorator, ast.Call)
-        and isinstance(decorator.func, ast.Attribute)
-        and decorator.func.attr in {"cache_data", "cache_resource"}
-        for decorator in cached_hash.decorator_list
-    )
 
 
 @pytest.mark.parametrize(

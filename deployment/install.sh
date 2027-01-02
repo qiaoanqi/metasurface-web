@@ -17,7 +17,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends python3 python3-venv python3-pip nginx curl ca-certificates unzip
+apt-get install -y --no-install-recommends python3 python3-venv python3-pip nginx curl ca-certificates unzip fonts-wqy-microhei
 
 if ! id -u metasurface >/dev/null 2>&1; then
     useradd --system --home-dir "${INSTALL_ROOT}/.runtime-home" --create-home --shell /usr/sbin/nologin metasurface
