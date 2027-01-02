@@ -425,10 +425,14 @@ def test_ml_checkbox_callback_and_forward_exports_follow_canonical_route(
 @pytest.mark.parametrize(
     ("spectrum", "error"),
     [
+        pytest.param(np.full(81, -np.inf), "光谱含有非有限值", id="negative-infinity"),
+        pytest.param(np.r_[-np.inf, np.full(80, 0.5)], "光谱含有非有限值", id="mixed-negative-infinity"),
         pytest.param(np.full(81, np.nan), "光谱含有非有限值", id="nan"),
         pytest.param(np.full(81, np.inf), "光谱含有非有限值", id="inf"),
         pytest.param(np.ones((1, 81)), "正向结果必须包含一条光谱", id="wrong-shape"),
         pytest.param(np.zeros(81), None, id="zero"),
+        pytest.param(None, None, id="no-output"),
+        pytest.param(RuntimeError("ONNX failed"), None, id="runtime-error"),
     ],
 )
 def test_ml_spectrum_validation_updates_source_and_exports(
@@ -443,7 +447,15 @@ def test_ml_spectrum_validation_updates_source_and_exports(
 
     _disable_rcwa_registry(monkeypatch)
     predicted = np.full(81, 0.5)
-    monkeypatch.setattr(ml_module, "predict_generic_spectrum", lambda *_a, **_kw: predicted)
+
+    def run_onnx(session, x):
+        assert session is ml_module._ORT_SESSION
+        assert x.shape == (1, 7)
+        if isinstance(predicted, RuntimeError):
+            raise predicted
+        return predicted
+
+    monkeypatch.setattr(ml_module, "_run_onnx", run_onnx)
 
     cie_axes_with_points = []
     pyplot = st.pyplot
@@ -463,6 +475,8 @@ def test_ml_spectrum_validation_updates_source_and_exports(
     assert len(cie_axes_with_points) == 2
     exports = {"下载光谱 CSV", "下载当前结果 JSON", "下载色板 PNG"}
     assert exports <= _latest_download_names(_offline_small_app).keys()
+    initial_payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+    assert initial_payload["provenance"]["route_id"] == "ml_surrogate"
 
     _offline_small_app.clear()
     cie_axes_with_points.clear()
@@ -471,12 +485,21 @@ def test_ml_spectrum_validation_updates_source_and_exports(
     at.run(timeout=30)
 
     assert not at.exception
-    assert not cie_axes_with_points
     text = _all_text(at)
-    assert "ML surrogate" in text
     warnings = [element.value for element in at.warning]
     download_labels = {element.label for element in at.get("download_button")}
     recorded_downloads = _latest_download_names(_offline_small_app)
+    if spectrum is None or isinstance(spectrum, RuntimeError):
+        assert "已回退到解析/半解析引擎" in text
+        assert "模型输出未通过校验" not in text
+        assert exports <= download_labels
+        payload = json.loads(_latest_download_data(_offline_small_app, "下载当前结果 JSON"))
+        assert payload["provenance"]["route_id"] == "lorentz_fano_fallback"
+        assert payload["provenance"]["model_state"] == "call_failed"
+        return
+
+    assert not cie_axes_with_points
+    assert "ML surrogate" in text
     if error is not None:
         assert "不可用；未跨模型补数" in text
         assert "模型输出未通过校验" in text

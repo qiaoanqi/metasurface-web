@@ -107,7 +107,7 @@ def _get_plt():
     import matplotlib.pyplot as plt
     import matplotlib.font_manager as fm
     try:
-        fm._load_fontmanager(try_read_cache=False)
+        fm.fontManager.__dict__.update(fm._load_fontmanager(try_read_cache=False).__dict__)
     except Exception as e:
         logging.warning(f"font cache load: {e}")
     available = {f.name for f in fm.fontManager.ttflist}
@@ -2609,11 +2609,11 @@ def _predict_rcwa_spectrum_strict(d_nm, h_nm, p_nm, angle_deg, polarization, mat
             return frozen(d_nm, h_nm, p_nm, angle_deg=angle_deg, polarization=polarization)
         if material in getattr(ml_module, "_RCWA_WL_SESSIONS", {}) and abs(float(angle_deg)) < 5:
             spec = ml_module._predict_rcwa_wavelength(material, substrate, d_nm, h_nm, p_nm)
-            return None if spec is None else np.clip(spec, 0, None)
+            return ml_module._clip_forward_spectrum(spec)
         if ml_module._should_use_rcwa(material, substrate, angle_deg):
             x = ml_module._build_rcwa_input(d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
             spec = ml_module._ensemble_predict(material, substrate, x)
-            return None if spec is None else np.clip(spec, 0, None)
+            return ml_module._clip_forward_spectrum(spec)
     except Exception as exc:
         if exception_has_model_resource_drift(exc):
             raise

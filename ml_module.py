@@ -137,15 +137,24 @@ def _get_rcwa_sessions(material, substrate=None):
 
 def _ensemble_predict(material, substrate, x):
     """Run ensemble prediction across all sessions for a material, return averaged spectrum."""
-    sessions = _get_rcwa_sessions(material, substrate)
-    if not sessions:
-        return None
+    return _average_onnx_spectra(_get_rcwa_sessions(material, substrate), x)
+
+
+def _average_onnx_spectra(sessions, x):
     specs = []
-    for sess in sessions:
-        input_name = sess.get_inputs()[0].name
-        spec = sess.run(None, {input_name: x})[0][0]
+    for session in sessions:
+        spec = _run_onnx(session, x)
+        if spec is None or not np.isfinite(spec).all():
+            return spec
         specs.append(spec)
-    return np.mean(specs, axis=0)
+    return np.mean(specs, axis=0) if specs else None
+
+
+def _clip_forward_spectrum(spec):
+    """Preserve invalid model output for forward validation before clipping."""
+    if spec is None or not np.isfinite(spec).all():
+        return spec
+    return np.clip(spec, 0, None)
 
 # Cauchy refractive index model for wavelength-conditioned models
 _CAUCHY_COEFFS = {
@@ -181,9 +190,8 @@ def _predict_rcwa_wavelength_with_session(sess, material, substrate, d_nm, h_nm,
         n_norm = (n_val - 1.0) / 4.0
         wl_norm = (wl - 380) / 400
         batch[i] = [d_norm, h_norm, p_norm, n_norm, 0.0, sub_code, wl_norm]
-    input_name = sess.get_inputs()[0].name
-    result = sess.run(None, {input_name: batch})[0]
-    return result.flatten().astype(np.float64)
+    result = _run_onnx(sess, batch, batched=True)
+    return None if result is None else result.flatten().astype(np.float64)
 
 
 def freeze_rcwa_spectrum_predictor(material, substrate, angle_deg=0.0):
@@ -204,7 +212,7 @@ def freeze_rcwa_spectrum_predictor(material, substrate, angle_deg=0.0):
                 return None
             spec = _predict_rcwa_wavelength_with_session(
                 wl_session, material, substrate, d_nm, h_nm, p_nm)
-            return None if spec is None else np.clip(spec, 0, None)
+            return _clip_forward_spectrum(spec)
 
         predict_wavelength.route_family = "rcwa_wavelength_surrogate"
         predict_wavelength.session_count = 1
@@ -219,13 +227,7 @@ def freeze_rcwa_spectrum_predictor(material, substrate, angle_deg=0.0):
             return None
         x = _build_rcwa_input(
             d_nm, h_nm, p_nm, fixed_angle, polarization, material, substrate)
-        specs = []
-        for session in sessions:
-            input_name = session.get_inputs()[0].name
-            specs.append(session.run(None, {input_name: x})[0][0])
-        if not specs:
-            return None
-        return np.clip(np.mean(specs, axis=0), 0, None)
+        return _clip_forward_spectrum(_average_onnx_spectra(sessions, x))
 
     predict_ensemble.route_family = "rcwa_ensemble_surrogate"
     predict_ensemble.session_count = len(sessions)
@@ -320,10 +322,12 @@ def _should_use_rcwa(material, substrate, angle_deg):
     return material in _RCWA_WL_SESSIONS
 
 # ---- predict (ONNX) ----
-def _run_onnx(session, x):
+def _run_onnx(session, x, *, batched=False, input_name=None):
     """自动检测ONNX输入名并运行推理"""
-    input_name = session.get_inputs()[0].name
-    return session.run(None, {input_name: x})[0][0]
+    if input_name is None:
+        input_name = session.get_inputs()[0].name
+    result = session.run(None, {input_name: x})[0]
+    return result if batched or result is None else result[0]
 
 def predict_rgb(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE", material="TiO2 (anatase)", substrate="SiO2 (fused silica)"):
     if material not in MATERIAL_CODES:
@@ -352,19 +356,19 @@ def predict_spectrum(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE", materia
     if material in _RCWA_WL_SESSIONS and abs(angle_deg) < 5:
         spec = _predict_rcwa_wavelength(material, substrate, d_nm, h_nm, p_nm)
         if spec is not None:
-            return np.clip(spec, 0, None)
+            return _clip_forward_spectrum(spec)
     # RCWA ensemble model (priority 2)
     if _should_use_rcwa(material, substrate, angle_deg):
         x = _build_rcwa_input(d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
         spec = _ensemble_predict(material, substrate, x)
         if spec is not None:
-            return np.clip(spec, 0, None)
+            return _clip_forward_spectrum(spec)
     # 回退Fano模型
     if not _ORT_AVAILABLE:
         return None
     x = _build_input(d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
     spec = _run_onnx(_ORT_SESSION, x)
-    return np.clip(spec, 0, None)
+    return _clip_forward_spectrum(spec)
 
 
 def predict_generic_spectrum(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE",
@@ -381,7 +385,7 @@ def predict_generic_spectrum(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE",
         return None
     x = _build_input(d_nm, h_nm, p_nm, angle_deg, polarization, material, substrate)
     spec = _run_onnx(_ORT_SESSION, x)
-    return np.clip(spec, 0, None)
+    return _clip_forward_spectrum(spec)
 
 
 def predict_with_uncertainty(d_nm, h_nm, p_nm, angle_deg=0.0, polarization="TE",
@@ -431,8 +435,8 @@ def predict_dual_spectrum(d1_nm, h1_nm, d2_nm, h2_nm, p_nm, angle_deg=0.0, polar
     else:
         x = np.array([[(d1_nm - 60) / 247, (h1_nm - 80) / 520, (d2_nm - 60) / 247, (h2_nm - 80) / 520,
                         (p_nm - 200) / 400, angle_deg / 60, pol_code]], dtype=np.float32)
-    spec = _DUAL_ORT_SESSION.run(None, {"input": x})[0][0]
-    return np.clip(spec, 0, None)
+    spec = _run_onnx(_DUAL_ORT_SESSION, x, input_name="input")
+    return _clip_forward_spectrum(spec)
 
 def predict_dual_rgb(d1_nm, h1_nm, d2_nm, h2_nm, p_nm, angle_deg=0.0, polarization="TE", material="TiO2 (anatase)", substrate="SiO2 (fused silica)"):
     if substrate != "SiO2 (fused silica)":
