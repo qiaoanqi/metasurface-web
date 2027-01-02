@@ -17,7 +17,8 @@ import ml_module
 import ui_model_difference_contracts as model_difference_contracts
 from ui_fdtd_asset import resolve_fdtd_evidence
 from ui_cie_contracts import (
-    D65_WHITE_XY, GamutSamples, build_cie_plot_data, evaluate_gamut, forward_provenance_caption,
+    D65_WHITE_XY, GamutSamples, build_cie_plot_data, cie_colour_image, evaluate_gamut,
+    forward_provenance_caption,
 )
 from ui_engine_session import (
     ENGINE_LIBRARY_KEY, ENGINE_SESSION_KEY,
@@ -4330,97 +4331,9 @@ with tab4:
 
         plot_data = build_cie_plot_data(_forward, _CIE_X, _CIE_Y, _CIE_Z)
         cx, cy = plot_data.spectral_locus_xy.T
-        # Schematic colour fill inside the spectral locus and the line of purples.
-        import matplotlib.path as mpath_mod
-
         @st.cache_data(show_spinner=False)
         def _cie_colour_image(cx_h, cy_h, wl_h, white_xy):
-            cx_cl = np.append(cx_h, cx_h[0])
-            cy_cl = np.append(cy_h, cy_h[0])
-            lp = mpath_mod.Path(np.column_stack([cx_cl, cy_cl]))
-            wx, wy = white_xy
-            res = 750
-            gxv = np.linspace(0, 0.80, res)
-            gyv = np.linspace(0, 0.90, res)
-            gx_m, gy_m = np.meshgrid(gxv, gyv)
-            pts = np.column_stack([gx_m.ravel(), gy_m.ravel()])
-            inside = lp.contains_points(pts).reshape(res, res)
-
-            def _wl2rgb(w):
-                w = max(380, min(780, w))
-                if w < 440:
-                    t = (w-380)/60; return 0.5*(1-t)+0.3*t**0.8, 0.0, 1-0.5*(1-t)
-                if w < 490:
-                    t = (w-440)/50; return 0.0, t*0.9, 1.0
-                if w < 510:
-                    t = (w-490)/20; return 0.0, 0.9+0.1*t, 1-t
-                if w < 580:
-                    t = (w-510)/70; return t**0.7, 1.0, 0.0
-                if w < 645:
-                    t = (w-580)/65; return 1.0, 1-t**0.6, 0.0
-                t = min((w-645)/135, 1.0); return 1-0.4*t, 0.0, 0.0
-
-            r = np.ones((res, res)); g = np.ones((res, res)); b = np.ones((res, res))
-            iy, ix = np.where(inside)
-            ni = len(iy)
-            if ni == 0:
-                return np.stack([r, g, b], axis=-1), inside
-            px = gxv[ix]; py = gyv[iy]
-            dx = px - wx; dy = py - wy
-            dp = np.sqrt(dx*dx+dy*dy); dp[dp<1e-12] = 1e-12
-            dx /= dp; dy /= dp
-            best_t = np.full(ni, np.inf)
-            best_w = np.full(ni, 550.0)
-            for k in range(len(wl_h) - 1):
-                x1, y1 = cx_h[k], cy_h[k]
-                x2, y2 = cx_h[k+1], cy_h[k+1]
-                det = dx*(y1-y2) - dy*(x1-x2)
-                ok = np.abs(det) > 1e-12
-                if not ok.any():
-                    continue
-                t = np.full(ni, np.inf)
-                s = np.full(ni, -1.0)
-                det_o = det[ok]
-                t[ok] = ((x1-wx)*(y1-y2)-(y1-wy)*(x1-x2)) / det_o
-                s[ok] = (dx[ok]*(y1-wy)-dy[ok]*(x1-wx)) / det_o
-                better = (t>0) & (s>=0) & (s<=1) & (t<best_t)
-                if better.any():
-                    best_t[better] = t[better]
-                    best_w[better] = wl_h[k] + s[better]*(wl_h[k+1]-wl_h[k])
-            nohit = np.isinf(best_t)
-            if nohit.any():
-                x1, y1 = cx_h[0], cy_h[0]
-                x2, y2 = cx_h[-1], cy_h[-1]
-                det_p = dx[nohit]*(y1-y2) - dy[nohit]*(x1-x2)
-                ok_p = np.abs(det_p) > 1e-12
-                if ok_p.any():
-                    no_idx = np.where(nohit)[0][ok_p]
-                    t_p = ((x1-wx)*(y1-y2)-(y1-wy)*(x1-x2)) / det_p
-                    s_p = (dx[no_idx]*(y1-wy)-dy[no_idx]*(x1-wx)) / det_p
-                    good_p = (t_p>0) & (s_p>=0) & (s_p<=1)
-                    if good_p.any():
-                        gi = np.where(nohit)[0][good_p]
-                        t_g = t_p[good_p]; s_g = s_p[good_p]
-                        r1, g1, b1 = _wl2rgb(wl_h[0])
-                        r2, g2, b2 = _wl2rgb(wl_h[-1])
-                        for m in range(len(gi)):
-                            rr = (1-s_g[m])*r1 + s_g[m]*r2
-                            gg = (1-s_g[m])*g1 + s_g[m]*g2
-                            bb = (1-s_g[m])*b1 + s_g[m]*b2
-                            pur = dp[gi[m]]/t_g[m]
-                            r[iy[gi[m]],ix[gi[m]]] = pur*rr+(1-pur)*0.98
-                            g[iy[gi[m]],ix[gi[m]]] = pur*gg+(1-pur)*0.98
-                            b[iy[gi[m]],ix[gi[m]]] = pur*bb+(1-pur)*0.98
-            hit = ~nohit
-            if hit.any():
-                hi = np.where(hit)[0]
-                pur = dp[hi]/best_t[hi]
-                for m in range(len(hi)):
-                    rr, gg, bb = _wl2rgb(best_w[hi[m]])
-                    r[iy[hi[m]],ix[hi[m]]] = pur[m]*rr+(1-pur[m])*0.98
-                    g[iy[hi[m]],ix[hi[m]]] = pur[m]*gg+(1-pur[m])*0.98
-                    b[iy[hi[m]],ix[hi[m]]] = pur[m]*bb+(1-pur[m])*0.98
-            return np.stack([r, g, b], axis=-1), inside
+            return cie_colour_image(cx_h, cy_h, wl_h, white_xy)
 
         rgb_img, _ = _cie_colour_image(cx, cy, _CIE_WAVELENGTHS, D65_WHITE_XY)
         ax.imshow(rgb_img, extent=[0, 0.80, 0, 0.90], origin="lower", aspect="auto", zorder=0)

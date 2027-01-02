@@ -133,6 +133,109 @@ def build_cie_plot_data(
     return CIEPlotData(locus, SRGB_TRIANGLE_XY.copy(), current_cie_point(forward))
 
 
+def _wavelength_rgb(wavelengths):
+    w = np.clip(np.asarray(wavelengths, dtype=float), 380.0, 780.0)
+    rgb = np.zeros((w.size, 3))
+
+    band = w < 440
+    t = (w[band]-380)/60
+    rgb[band, 0] = 0.5*(1-t) + 0.3*t**0.8
+    rgb[band, 2] = 1 - 0.5*(1-t)
+
+    band = (440 <= w) & (w < 490)
+    t = (w[band]-440)/50
+    rgb[band, 1] = t*0.9
+    rgb[band, 2] = 1.0
+
+    band = (490 <= w) & (w < 510)
+    t = (w[band]-490)/20
+    rgb[band, 1] = 0.9 + 0.1*t
+    rgb[band, 2] = 1-t
+
+    band = (510 <= w) & (w < 580)
+    t = (w[band]-510)/70
+    rgb[band, 0] = t**0.7
+    rgb[band, 1] = 1.0
+
+    band = (580 <= w) & (w < 645)
+    t = (w[band]-580)/65
+    rgb[band, 0] = 1.0
+    rgb[band, 1] = 1 - t**0.6
+
+    band = w >= 645
+    t = (w[band]-645)/135
+    rgb[band, 0] = 1 - 0.4*t
+    return rgb
+
+
+def cie_colour_image(cx_h, cy_h, wl_h, white_xy):
+    """Paint the schematic CIE background inside the explicitly closed locus."""
+    from matplotlib.path import Path
+
+    cx_cl = np.append(cx_h, cx_h[0])
+    cy_cl = np.append(cy_h, cy_h[0])
+    lp = Path(np.column_stack([cx_cl, cy_cl]))
+    wx, wy = white_xy
+    res = 750
+    gxv = np.linspace(0, 0.80, res)
+    gyv = np.linspace(0, 0.90, res)
+    gx_m, gy_m = np.meshgrid(gxv, gyv)
+    pts = np.column_stack([gx_m.ravel(), gy_m.ravel()])
+    inside = lp.contains_points(pts).reshape(res, res)
+
+    rgb = np.ones((res, res, 3))
+    iy, ix = np.where(inside)
+    ni = len(iy)
+    if ni == 0:
+        return rgb, inside
+    dx = gxv[ix] - wx
+    dy = gyv[iy] - wy
+    dp = np.sqrt(dx*dx + dy*dy)
+    dp[dp < 1e-12] = 1e-12
+    dx /= dp; dy /= dp
+    best_t = np.full(ni, np.inf)
+    best_w = np.full(ni, 550.0)
+    for k in range(len(wl_h) - 1):
+        x1, y1 = cx_h[k], cy_h[k]
+        x2, y2 = cx_h[k+1], cy_h[k+1]
+        det = dx*(y1-y2) - dy*(x1-x2)
+        ok = np.abs(det) > 1e-12
+        if not ok.any():
+            continue
+        t = np.full(ni, np.inf)
+        s = np.full(ni, -1.0)
+        det_o = det[ok]
+        t[ok] = ((x1-wx)*(y1-y2)-(y1-wy)*(x1-x2)) / det_o
+        s[ok] = (dx[ok]*(y1-wy)-dy[ok]*(x1-wx)) / det_o
+        better = (t > 0) & (s >= 0) & (s <= 1) & (t < best_t)
+        if better.any():
+            best_t[better] = t[better]
+            best_w[better] = wl_h[k] + s[better]*(wl_h[k+1]-wl_h[k])
+    nohit = np.isinf(best_t)
+    if nohit.any():
+        x1, y1 = cx_h[0], cy_h[0]
+        x2, y2 = cx_h[-1], cy_h[-1]
+        no_idx = np.flatnonzero(nohit)
+        det = dx[no_idx]*(y1-y2) - dy[no_idx]*(x1-x2)
+        nonparallel = np.abs(det) > 1e-12
+        no_idx = no_idx[nonparallel]
+        det = det[nonparallel]
+        t = ((x1-wx)*(y1-y2) - (y1-wy)*(x1-x2)) / det
+        s = (dx[no_idx]*(y1-wy) - dy[no_idx]*(x1-wx)) / det
+        on_purple_edge = (t > 0) & (s >= 0) & (s <= 1)
+        indices = no_idx[on_purple_edge]
+        fraction = s[on_purple_edge, None]
+        start_rgb, end_rgb = _wavelength_rgb(wl_h[[0, -1]])
+        edge_rgb = (1-fraction)*start_rgb + fraction*end_rgb
+        purity = (dp[indices] / t[on_purple_edge])[:, None]
+        rgb[iy[indices], ix[indices]] = purity*edge_rgb + (1-purity)*0.98
+
+    hit = np.flatnonzero(~nohit)
+    purity = (dp[hit] / best_t[hit])[:, None]
+    rgb[iy[hit], ix[hit]] = purity*_wavelength_rgb(best_w[hit]) + (1-purity)*0.98
+    return rgb, inside
+
+
 def evaluate_gamut(
     route_label: str,
     system_label: str,
