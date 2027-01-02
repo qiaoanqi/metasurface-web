@@ -1526,7 +1526,7 @@ def _render_reference_recheck_details(
         ),
         file_name=f"reference_recheck_D{match.geometry[0]}_H{match.geometry[1]}_P{match.geometry[2]}.json",
         mime="application/json",
-        use_container_width=True,
+        width="stretch",
         key="download_reference_recheck",
     )
 
@@ -1704,7 +1704,7 @@ def _inverse_apply_key(candidate):
 
 
 def _render_inverse_apply_button(candidate):
-    st.button("应用此候选", key=_inverse_apply_key(candidate), use_container_width=True)
+    st.button("应用此候选", key=_inverse_apply_key(candidate), width="stretch")
 
 
 def _candidate_context(structure_type, material, substrate, polarization, angle_deg,
@@ -1843,13 +1843,13 @@ def _render_inverse_exports(context):
             st.download_button(
                 "💾 导出逆设计 CSV", exports.csv_text,
                 file_name=f"{basename}.csv", mime="text/csv",
-                use_container_width=True,
+                width="stretch",
             )
         with right:
             st.download_button(
                 "💾 导出逆设计 JSON", exports.json_text,
                 file_name=f"{basename}.json", mime="application/json",
-                use_container_width=True,
+                width="stretch",
             )
     return True
 
@@ -2496,7 +2496,7 @@ with st.sidebar:
     st.button(
         "加载已审核示例",
         key="load_audited_reference_sample",
-        use_container_width=True,
+        width="stretch",
         on_click=_load_audited_reference_sample,
         help=(
             "载入一个已存在于 TiO2/SiO2/air RCWA 参考库中的精确整数几何，"
@@ -2515,7 +2515,7 @@ with st.sidebar:
     # cols = st.columns(4)
     # for i, (name, (d_val, h_val)) in enumerate(presets.items()):
     #     with cols[i % 4]:
-    #         if st.button(name, key=f'preset_{name}', use_container_width=True,
+    #         if st.button(name, key=f'preset_{name}', width="stretch",
     #                      help=f'D={d_val}nm H={h_val}nm'):
     #             st.session_state.d_val = float(d_val)
     #             st.session_state.h_val = float(h_val)
@@ -3018,7 +3018,7 @@ with tab1:
     if ENABLE_LLM_FEATURES:
         col_ai1, col_ai2 = st.columns([3, 1])
         with col_ai2:
-            ai_clicked = st.button(u"🤖 AI 分析", key="ai_analyze_color", use_container_width=True,
+            ai_clicked = st.button(u"🤖 AI 分析", key="ai_analyze_color", width="stretch",
                          help=u"使用配置的大模型分析当前颜色结果")
         if ai_clicked:
             with st.spinner(u"AI 分析中..."):
@@ -3082,7 +3082,7 @@ with tab1:
         _sensitivity_load = load_analysis_snapshot(st.session_state, _sensitivity_context)
         run_sensitivity = st.button(
             "运行 / 加载当前灵敏度分析", key="run_sensitivity_analysis",
-            use_container_width=True,
+            width="stretch",
             disabled=not _sensitivity_execution_available,
         )
         if not _sensitivity_artifact_available:
@@ -3418,7 +3418,7 @@ with tab2:
     primary_btn = st.button(
         f"开始搜索 · {_primary_state.label}",
         type="primary",
-        use_container_width=True,
+        width="stretch",
         disabled=not _primary_state.available,
         help=_primary_state.summary,
     )
@@ -3450,7 +3450,7 @@ with tab2:
                 _clicked = st.button(
                     _method.label,
                     key=f"inverse_secondary_{_method_key}",
-                    use_container_width=True,
+                    width="stretch",
                     disabled=not _method.available,
                     help=_method.reason,
                 )
@@ -3469,7 +3469,7 @@ with tab2:
             st.caption(f"{_compare_method.summary}。{_compare_method.reason}")
             ai_btn = st.button(
                 _compare_method.label, key="inverse_cross_structure_compare",
-                use_container_width=True,
+                width="stretch",
                 disabled=not _compare_method.available,
                 help=_compare_method.reason,
             )
@@ -3968,7 +3968,7 @@ with tab3:
                         f"最长边将缩放到不超过 {max_s}px；每个输出像素映射为一组 D/H/P 候选。"
                     )
                     generate_pattern = st.button(
-                        "生成图案", type="primary", use_container_width=True,
+                        "生成图案", type="primary", width="stretch",
                         key="generate_pattern_v1")
 
                 _pattern_load = load_pattern_snapshot(
@@ -4070,19 +4070,19 @@ with tab3:
                             st.download_button(
                                 "下载 mapped PNG", _pattern_exports.mapped_png,
                                 file_name=f"{basename}_mapped.png", mime="image/png",
-                                use_container_width=True,
+                                width="stretch",
                             )
                         with export_csv:
                             st.download_button(
                                 "下载像素 CSV", _pattern_exports.csv_bytes,
                                 file_name=f"{basename}_pixels.csv", mime="text/csv",
-                                use_container_width=True,
+                                width="stretch",
                             )
                         with export_json:
                             st.download_button(
                                 "下载 metadata JSON", _pattern_exports.metadata_json,
                                 file_name=f"{basename}_metadata.json", mime="application/json",
-                                use_container_width=True,
+                                width="stretch",
                             )
 
 # Tab 4: Color Palette
@@ -4135,7 +4135,7 @@ with tab4:
     _mapping_load = load_analysis_snapshot(st.session_state, _mapping_context)
     run_mapping = st.button(
         "运行 / 加载当前 D-H 映射", key="run_mapping_analysis",
-        use_container_width=True,
+        width="stretch",
         disabled=not _mapping_execution_available,
     )
     if not _mapping_contract.available:
@@ -4902,7 +4902,7 @@ with tab5:
             "只有当次实际运行成功并返回有限 sRGB 的方法才会报告耗时和 ΔE00；"
             "FP 候选使用 D65 显示色；所有方法统一以显示 sRGB 转 Lab 计算相对目标色差。未运行、缺模型和异常行只显示状态，不进入柱图。"
         )
-        run_bench = st.button("▶ 运行当前可用方法基准", use_container_width=True)
+        run_bench = st.button("▶ 运行当前可用方法基准", width="stretch")
         if run_bench or "_bench_cache" in st.session_state:
             if run_bench:
                 with st.spinner("正在运行当前可用的本地方法..."):
@@ -5110,7 +5110,7 @@ with tab5:
 
     run_model_difference = st.button(
         "▶ 运行模型间差异分析",
-        use_container_width=True,
+        width="stretch",
         disabled=not _difference_ready,
         help=(
             "仅在完整训练覆盖的 pair、TE 和冻结几何域内采样 400 组单柱参数；"
@@ -5361,7 +5361,7 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
     _angle_load = load_analysis_snapshot(st.session_state, _angle_context)
     run_angle = st.button(
         "运行 / 加载当前入射角扫描", key="run_angle_analysis",
-        use_container_width=True, disabled=not _angle_execution_available,
+        width="stretch", disabled=not _angle_execution_available,
     )
     if not _angle_artifact_available:
         st.info("角扫源码身份不可用；旧结果和导出已隐藏，当前不会运行 evaluator。")
@@ -5574,7 +5574,7 @@ RCWA surrogate registry，也没有用 Fano 数值填补 generic ONNX 失败样�
                 "下载角扫 JSON",
                 json.dumps(_angle_export, ensure_ascii=False, indent=2, allow_nan=False),
                 file_name=f"angle_scan_{_angle_context.fingerprint[:12]}.json",
-                mime="application/json", use_container_width=True,
+                mime="application/json", width="stretch",
             )
 
 st.sidebar.markdown("---")
@@ -5606,12 +5606,12 @@ if _forward.spectrum_available:
     st.sidebar.download_button(
         "下载光谱 CSV", _forward_exports.csv_text,
         file_name=f"spectrum_{_export_basename}.csv",
-        mime="text/csv", use_container_width=True
+        mime="text/csv", width="stretch"
     )
     st.sidebar.download_button(
         "下载当前结果 JSON", _forward_exports.json_text,
         file_name=f"forward_{_export_basename}.json",
-        mime="application/json", use_container_width=True
+        mime="application/json", width="stretch"
     )
 else:
     st.sidebar.warning(f"当前光谱不可导出：{_forward.error}")
@@ -5629,7 +5629,7 @@ try:
         st.sidebar.download_button(
             "下载色板 PNG", buf.getvalue(),
             file_name=f"swatch_{hex_color.lstrip('#')}.png",
-            mime="image/png", use_container_width=True
+            mime="image/png", width="stretch"
         )
     else:
         st.sidebar.warning("当前无可用颜色，已禁用色板 PNG 导出。")
